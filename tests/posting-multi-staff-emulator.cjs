@@ -105,7 +105,9 @@ function mutation(current,changes,uid='admin-test',action='update',alterLog) {
   // New field boundaries and preservation of the established live identity policy.
   await check('invalid collaborator ID denied',create(record('P-INVALID-ID',['S0001',{}])),false);
   await check('more than eight staff denied',create(record('P-TOO-MANY',Array.from({length:9},(_,i)=>`S000${i+1}`))),false);
-  await check('eight staff allowed',create(record('P-EIGHT',Array.from({length:8},(_,i)=>`S000${i+1}`))),true);
+  const eight={...record('P-EIGHT',Array.from({length:8},(_,i)=>`S000${i+1}`)),
+    flyerIds:Array.from({length:8},(_,i)=>`F000${i+1}`)};
+  await check('eight staff and eight flyers allowed',create(eight),true);
   await check('admin role alone cannot delegate',create({...staffOnly,id:'P-NO-DELEGATION',createdByUid:'admin-no-delegation'}),false);
   const self={...record('P-SELF',['S0001','S0002'],'self-test'),activityType:'staffOnly',staffSteps:30,participants:[]};
   await check('reciprocal self identity create',create(self),true);
@@ -135,5 +137,7 @@ function mutation(current,changes,uid='admin-test',action='update',alterLog) {
   await check('multi-flyer multi-staff atomic logical delete',change.run(),true);
   change=mutation(multi,{staffIds:['S0001']},'admin-test','delete');
   await check('logical delete cannot change collaborators',change.run(),false);
+  change=mutation(eight,{},'admin-test','delete');
+  await check('maximum staff and flyer selection atomic logical delete',change.run(),true);
   console.log(`RESULT ${passed}/${passed} LIVE-REBASED RULES INTEGRATION (EMULATOR ONLY)`);
 })().catch(e=>{console.error('EMULATOR_CONTRACT_FAIL',e.stack||e);process.exitCode=1;});

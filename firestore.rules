@@ -3464,14 +3464,14 @@ match /postingRecords/{postingId} {
         : postingBaseSnapshot(data));
   }
 
-  // Preserve the established snapshot shape and require exact staffIds presence/value.
-  // Old clients can still edit legacy records; collaborators cannot disappear from logs.
+  // Compare the exact business-field projection without constructing snapshot maps.
+  // Presence and values must match, including optional arrays and activity fields.
   function postingSnapshotMatches(snapshot, data) {
+    let businessKeys = ['postingDate', 'staffId', 'staffIds', 'flyerId', 'flyerIds',
+      'quantity', 'participants', 'area', 'activityType', 'staffSteps'];
     return snapshot is map
-      && snapshot.diff(postingSnapshot(data)).affectedKeys().hasOnly(['staffIds'])
-      && (data.keys().hasAny(['staffIds'])
-        ? snapshot.keys().hasAll(['staffIds']) && snapshot.staffIds == data.staffIds
-        : !snapshot.keys().hasAny(['staffIds']));
+      && snapshot.keys().hasOnly(businessKeys)
+      && !snapshot.diff(data).affectedKeys().hasAny(businessKeys);
   }
 
   function postingLogPath(operationId) {
