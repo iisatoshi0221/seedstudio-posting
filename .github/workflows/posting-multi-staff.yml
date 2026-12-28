@@ -11,7 +11,7 @@ on:
       - "tests/posting-multi-staff.test.cjs"
       - "tests/posting-multi-staff-core.test.cjs"
       - "tests/posting-multi-staff-emulator.cjs"
-      - "tests/posting-firebase.json"
+      - "firebase.emulator.json"
       - "firestore.rules"
       - ".github/workflows/posting-multi-staff.yml"
   workflow_dispatch:
@@ -52,4 +52,4 @@ jobs:
       - name: Check candidate Rules against Firestore Emulator (never production)
         env:
           GCLOUD_PROJECT: demo-seedstudio-posting-multistaff
-        run: npx --no-install firebase emulators:exec --project demo-seedstudio-posting-multistaff --config tests/posting-firebase.json --only firestore "node tests/posting-multi-staff-emulator.cjs"
+        run: npx --no-install firebase emulators:exec --project demo-seedstudio-posting-multistaff --config firebase.emulator.json --only firestore "node tests/posting-multi-staff-emulator.cjs"
