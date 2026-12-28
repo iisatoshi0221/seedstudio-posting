@@ -9,6 +9,7 @@ on:
       - "posting-record-model.js"
       - "posting-staff-selection.js"
       - "tests/posting-multi-staff.test.cjs"
+      - "tests/posting-multi-staff-core.test.cjs"
       - ".github/workflows/posting-multi-staff.yml"
   workflow_dispatch:
 jobs:
@@ -29,4 +30,4 @@ jobs:
           node --check posting-record-model.js
           node --check posting-staff-selection.js
       - name: Compatibility checks
-        run: node --test tests/posting-multi-staff.test.cjs
+        run: node --test tests/posting-multi-staff.test.cjs tests/posting-multi-staff-core.test.cjs
