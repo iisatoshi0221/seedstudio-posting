@@ -83,7 +83,7 @@
       ...(Object.hasOwn(record, "staffSteps") ? {staffSteps:record.staffSteps} : {}),
       postingDate: record.postingDate || "",
       staffId: record.staffId || "",
-      ...(Object.hasOwn(record, "staffIds") ? {staffIds: record.staffIds.slice()} : {}),
+      staffIds: assertStaffIds(record),
       flyerId: record.flyerId,
       ...(Object.hasOwn(record, "flyerIds")
         ? { flyerIds: record.flyerIds.slice() }
