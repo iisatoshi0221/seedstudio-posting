@@ -2869,6 +2869,13 @@ match /postingRecords/{postingId} {
     return data.id == postingId
       && data.postingDate is string
       && data.staffId is string
+      && (!data.keys().hasAny(['staffIds']) || (
+        data.staffIds is list
+        && data.staffIds.size() > 0
+        && data.staffIds.size() <= 8
+        && data.staffIds[0] == data.staffId
+        && data.staffIds.toSet().size() == data.staffIds.size()
+      ))
       && data.flyerId is string
       && data.quantity is int
       && data.quantity > 0
@@ -2906,6 +2913,7 @@ match /postingRecords/{postingId} {
         'id',
         'postingDate',
         'staffId',
+        'staffIds',
         'flyerId',
         'quantity',
         'participants',
@@ -2942,6 +2950,7 @@ match /postingRecords/{postingId} {
         'id',
         'postingDate',
         'staffId',
+        'staffIds',
         'flyerId',
         'quantity',
         'participants',
@@ -2958,6 +2967,7 @@ match /postingRecords/{postingId} {
     return {
       'postingDate': data.postingDate,
       'staffId': data.staffId,
+      'staffIds': data.get('staffIds', [data.staffId]),
       'flyerId': data.flyerId,
       'quantity': data.quantity,
       'participants': data.participants,
@@ -3038,6 +3048,7 @@ match /postingRecords/{postingId} {
         .hasAny([
           'postingDate',
           'staffId',
+          'staffIds',
           'flyerId',
           'quantity',
           'participants',
@@ -3063,6 +3074,7 @@ match /postingRecords/{postingId} {
       && request.resource.data.id == resource.data.id
       && request.resource.data.postingDate == resource.data.postingDate
       && request.resource.data.staffId == resource.data.staffId
+      && request.resource.data.get('staffIds', [request.resource.data.staffId]) == resource.data.get('staffIds', [resource.data.staffId])
       && request.resource.data.flyerId == resource.data.flyerId
       && request.resource.data.quantity == resource.data.quantity
       && request.resource.data.participants == resource.data.participants
