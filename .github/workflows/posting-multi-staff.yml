@@ -1,0 +1,32 @@
+name: Posting multi-staff isolated checks
+on:
+  pull_request:
+    paths:
+      - "app.js"
+      - "index.html"
+      - "firebase.js"
+      - "posting-p03-core.js"
+      - "posting-record-model.js"
+      - "posting-staff-selection.js"
+      - "tests/posting-multi-staff.test.cjs"
+      - ".github/workflows/posting-multi-staff.yml"
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Syntax checks
+        run: |
+          node --check app.js
+          node --check firebase.js
+          node --check posting-p03-core.js
+          node --check posting-record-model.js
+          node --check posting-staff-selection.js
+      - name: Compatibility checks
+        run: node --test tests/posting-multi-staff.test.cjs
