@@ -8000,9 +8000,10 @@
   document.getElementById("historyEditStaff")?.addEventListener("change", () => {
     if(!state.editDraft)return;
     const lead=$("#historyEditStaff").value;
-    const prior=new Set([...selectedCollaboratorIds("#historyStaffCollaborators"),...(state.editDraft.staffIds||[])]);
+    const checked=selectedCollaboratorIds("#historyStaffCollaborators");
+    const oldLead=state.editDraft.staffId;
     state.editDraft.staffId=lead;
-    state.editDraft.staffIds=[lead,...[...prior].filter(id=>id!==lead)];
+    state.editDraft.staffIds=postingStaffSelection().reassignLead(oldLead,lead,checked);
     renderHistoryStaffCollaborators();
   });
   document.getElementById("historyStaffCollaborators")?.addEventListener("change",()=>{
@@ -8012,8 +8013,10 @@
   document.getElementById("staffSelect")?.addEventListener("change", () => {
     if(!state.draft)return;
     const lead=$("#staffSelect").value;
-    const previously=new Set([...selectedCollaboratorIds("#postingStaffCollaborators"),...(state.draft.staffIds||[])]);
-    state.draft.staffId=lead;state.draft.staffIds=[lead,...[...previously].filter(id=>id!==lead)];
+    const checked=selectedCollaboratorIds("#postingStaffCollaborators");
+    const oldLead=state.draft.staffId;
+    state.draft.staffId=lead;
+    state.draft.staffIds=postingStaffSelection().reassignLead(oldLead,lead,checked);
     renderStaffCollaborators();
   });
   document.getElementById("postingStaffCollaborators")?.addEventListener("change", () => {
