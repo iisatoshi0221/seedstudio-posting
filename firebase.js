@@ -1128,6 +1128,16 @@ async function postingRegistrationAccess() {
   return {...identity, delegated:false};
 }
 
+async function assertActivePostingStaffIds(record, reader = getDocFromServer) {
+  const ids=postingP03Core().assertStaffIds(record);
+  for(const id of ids){
+    const snap=await reader(doc(db,"postingStaff",id));
+    if(!snap.exists()||snap.data()?.active!==true||snap.data()?.staffId!==id)
+      throw new Error("POSTING_STAFF_INACTIVE");
+  }
+  return ids;
+}
+
 async function assertPostingRegistration(record, reader = getDocFromServer) {
   const user = auth.currentUser;
   if (!user) throw new Error("POSTING_IDENTITY_REQUIRED");
@@ -1137,6 +1147,7 @@ async function assertPostingRegistration(record, reader = getDocFromServer) {
   if (!staff || staff.active !== true || !["admin", "support"].includes(staff.role)) {
     throw new Error("POSTING_PERMISSION_REQUIRED");
   }
+  if (Object.hasOwn(record,"staffIds")) await assertActivePostingStaffIds(record,reader);
   if (record.registrationMode === "delegated") {
     if (staff.postingDelegation?.staffOnlyCreate !== true ||
         typeof record.staffId !== "string" ||
@@ -1377,6 +1388,7 @@ window.SeedStudioFirestore = {
     // Validate selection and quantity locally before attempting Firestore write.
     postingP03Core().assertActivity(record);
     postingP03Core().assertPostingQuantity(record);
+    if (Object.hasOwn(record,"staffIds")) await assertActivePostingStaffIds(record);
     if (postingP03Core().activityType(record) === "staffOnly") {
       if (record.createdByUid !== user.uid) throw new Error("POSTING_QUEUE_OWNER_MISMATCH");
       await assertPostingRegistration(record);
@@ -1413,6 +1425,7 @@ window.SeedStudioFirestore = {
       {
         runTransaction: async (callback) => runTransaction(db, async tx => {
           if (auth.currentUser?.uid !== user.uid) throw new Error("POSTING_QUEUE_OWNER_MISMATCH");
+          if (Object.hasOwn(record,"staffIds")) await assertActivePostingStaffIds(record,ref=>tx.get(ref));
           if (postingP03Core().activityType(record) === "staffOnly") {
             await assertPostingRegistration(record, ref => tx.get(ref));
           }
@@ -1463,6 +1476,7 @@ window.SeedStudioFirestore = {
       new Set([
         "postingDate",
         "staffId",
+        "staffIds",
         "flyerId",
         "flyerIds",
         "quantity",
@@ -1625,6 +1639,8 @@ window.SeedStudioFirestore = {
 
         postingP03Core().assertActivity(next);
         postingP03Core().assertPostingQuantity(next);
+        if(Object.hasOwn(suppliedChanges,"staffIds")||Object.hasOwn(suppliedChanges,"staffId"))
+          await assertActivePostingStaffIds(next,ref=>transaction.get(ref));
 
         const changeLogReference =
           doc(
