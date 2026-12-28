@@ -2880,7 +2880,26 @@ match /postingRecords/{postingId} {
       && data.quantity is int
       && data.quantity > 0
       && data.participants is list
-      && data.participants.size() > 0
+      && (
+        (
+          data.get('activityType', 'normal') == 'normal'
+          && data.participants.size() > 0
+          && !data.keys().hasAny(['staffSteps', 'registrationMode'])
+        )
+        || (
+          data.get('activityType', 'normal') == 'staffOnly'
+          && data.participants.size() == 0
+          && data.keys().hasAll(['staffSteps'])
+          && (
+            data.staffSteps == null
+            || (data.staffSteps is int && data.staffSteps >= 0)
+          )
+          && (
+            !data.keys().hasAny(['registrationMode'])
+            || data.registrationMode == 'delegated'
+          )
+        )
+      )
       && data.area is map
       && data.createdAt is string
       && data.createdByUid is string
@@ -2915,6 +2934,10 @@ match /postingRecords/{postingId} {
         'staffId',
         'staffIds',
         'flyerId',
+        'flyerIds',
+        'activityType',
+        'staffSteps',
+        'registrationMode',
         'quantity',
         'participants',
         'area',
@@ -2952,6 +2975,10 @@ match /postingRecords/{postingId} {
         'staffId',
         'staffIds',
         'flyerId',
+        'flyerIds',
+        'activityType',
+        'staffSteps',
+        'registrationMode',
         'quantity',
         'participants',
         'area',
