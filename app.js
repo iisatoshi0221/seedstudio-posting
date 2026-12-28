@@ -3177,9 +3177,7 @@
             <span>担当職員</span>
             <b>
               ${escapeHtml(
-                names.staff(
-                  state.draft.staffId
-                )
+                staffNames(state.draft)
               )}
             </b>
           </div>
@@ -3610,9 +3608,7 @@
             <span>担当職員</span>
             <b>
               ${escapeHtml(
-                names.staff(
-                  record.staffId
-                )
+                staffNames(record)
               )}
             </b>
           </div>
@@ -3905,9 +3901,7 @@
     ) {
       $("#historyDetailStaff")
         .textContent =
-          names.staff(
-            record.staffId
-          );
+          staffNames(record);
     }
 
     if (
@@ -4032,6 +4026,7 @@
 
       staffId:
         "担当職員",
+      staffIds:"参加職員",
 
       flyerIds: "チラシ一覧",
       flyerId:
@@ -4058,10 +4053,9 @@
     if (key === "staffSteps") return value === null ? "未測定" : value === undefined ? "—" : `${formatNumber(value)}歩`;
     if (key === "activityType") return value === "staffOnly" ? "職員のみ活動" : "通常活動";
     if (key === "staffId") {
-      return names.staff(
-        value
-      );
+      return names.staff(value);
     }
+    if (key === "staffIds") return Array.isArray(value)?value.map(names.staff).join("・"):"—";
 
     if (key === "flyerIds") return (value || []).map(names.flyer).join("・");
     if (key === "flyerId") {
@@ -4486,9 +4480,7 @@
             <span>担当職員</span>
             <b>
               ${escapeHtml(
-                names.staff(
-                  record.staffId
-                )
+                staffNames(record)
               )}
             </b>
           </div>
@@ -4819,6 +4811,7 @@
 
         staffId:
           record.staffId,
+        ...(Object.hasOwn(record,"staffIds")?{staffIds:staffIdsFor(record)}:{}),
 
         flyerId:
           record.flyerId,
@@ -4881,6 +4874,7 @@
 
       staffId:
         record.staffId,
+      staffIds:staffIdsFor(record),
 
       flyerId:
         record.flyerId,
@@ -5179,6 +5173,7 @@
           );
     }
 
+    renderHistoryStaffCollaborators();
     if (MULTI_FLYER_UI_ENABLED) {
       renderEditFlyerChoices();
     } else if ($("#historyEditFlyer")) {
@@ -5236,6 +5231,8 @@
         ?.value ||
       "";
 
+    const lead=state.editDraft.staffId;
+    state.editDraft.staffIds=[lead,...selectedCollaboratorIds("#historyStaffCollaborators").filter(id=>id!==lead)];
     if (MULTI_FLYER_UI_ENABLED) {
       state.editDraft.flyerIds = editFlyerUi?.getSelected() || [];
       state.editDraft.flyerId = state.editDraft.flyerIds[0] || "";
@@ -5479,6 +5476,7 @@
 
       staffId:
         draft.staffId,
+      ...(draft.staffIds?.length>1||Object.hasOwn(draft.original,"staffIds")?{staffIds:draft.staffIds}:{}),
 
       flyerId:
         draft.flyerId,
@@ -7999,6 +7997,18 @@
     );
   }
 
+  document.getElementById("historyEditStaff")?.addEventListener("change", () => {
+    if(!state.editDraft)return;
+    const lead=$("#historyEditStaff").value;
+    const prior=new Set([...selectedCollaboratorIds("#historyStaffCollaborators"),...(state.editDraft.staffIds||[])]);
+    state.editDraft.staffId=lead;
+    state.editDraft.staffIds=[lead,...[...prior].filter(id=>id!==lead)];
+    renderHistoryStaffCollaborators();
+  });
+  document.getElementById("historyStaffCollaborators")?.addEventListener("change",()=>{
+    if(!state.editDraft)return;const lead=$("#historyEditStaff").value;
+    state.editDraft.staffIds=[lead,...selectedCollaboratorIds("#historyStaffCollaborators").filter(id=>id!==lead)];
+  });
   document.getElementById("staffSelect")?.addEventListener("change", () => {
     if(!state.draft)return;
     const lead=$("#staffSelect").value;
