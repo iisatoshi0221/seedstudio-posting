@@ -18,11 +18,23 @@
     if (ids.some(id => !active.has(id))) throw new Error("POSTING_STAFF_INACTIVE");
     return ids;
   }
+  // Reassign a lead without resurrecting previously unchecked collaborators.
+  function reassignLead(oldLead, newLead, checkedIds) {
+    if (!Array.isArray(checkedIds) || typeof newLead !== "string" || !ID.test(newLead)) {
+      throw new Error("INVALID_POSTING_STAFF_IDS");
+    }
+    const selected = [newLead, ...checkedIds, oldLead].filter(
+      (id, index, array) => id && id !== newLead && array.indexOf(id) === index
+    );
+    const ids=[newLead,...selected.filter(id=>id!==newLead)];
+    staffIdsOf({staffId:newLead, staffIds:ids});
+    return ids;
+  }
   function effectiveStaffIds(record) {
     // Legacy rows have only staffId; historical records are never rewritten.
     return staffIdsOf(record);
   }
-  const api = Object.freeze({staffIdsOf, validateStaffSelection, effectiveStaffIds});
+  const api = Object.freeze({staffIdsOf, validateStaffSelection, effectiveStaffIds, reassignLead});
   root.SeedStudioPostingStaffSelection = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
