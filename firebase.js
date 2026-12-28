@@ -1228,6 +1228,43 @@ window.SeedStudioFirestore = {
   },
 
 
+  // DEV-020: narrowly scoped one-person registration.
+  // This method is NOT invoked by the current UI; do not publish before the
+  // live Rules release, actor role and current staff master are verified.
+  async createPostingStaffSuzuki() {
+    const actor=await getPostingActor(getDocFromServer);
+    if(actor.staff?.role!=="admin" || actor.staff?.active!==true ||
+       auth.currentUser?.uid!==actor.user.uid) throw new Error("POSTING_ADMIN_REQUIRED");
+    const list=await getDocs(collection(db,"postingStaff"));
+    const existing=list.docs.map(snap=>({id:snap.id,...snap.data()}));
+    const normalize=s=>String(s||"").replace(/[\s\u3000]+/g,"");
+    const displayName=String.fromCharCode(0x9234,0x6728,0x0020,0x7531,0x9999);
+    if(existing.some(x=>normalize(x.name)===normalize(displayName)))
+      throw new Error("POSTING_STAFF_ALREADY_REGISTERED");
+    const maxDisplayOrder=existing.reduce((max,x)=>
+      Math.max(max,Number.isInteger(x.displayOrder)?x.displayOrder:0),0);
+    const reference=doc(collection(db,"postingStaff"));
+    const payload={
+      staffId:reference.id,name:displayName,active:true,
+      displayOrder:maxDisplayOrder+1,
+      createdAt:serverTimestamp(),createdByUid:actor.user.uid,
+      updatedAt:serverTimestamp(),updatedByUid:actor.user.uid
+    };
+    await runTransaction(db,async transaction=>{
+      if(auth.currentUser?.uid!==actor.user.uid)throw new Error("POSTING_IDENTITY_MISMATCH");
+      const existingNew=await transaction.get(reference);
+      if(existingNew.exists())throw new Error("POSTING_STAFF_ID_COLLISION");
+      transaction.set(reference,payload);
+    });
+    const saved=await getDocFromServer(reference);
+    const data=saved.exists()?saved.data():null;
+    if(!data || data.staffId!==reference.id || normalize(data.name)!==normalize(displayName) ||
+       data.active!==true || data.createdByUid!==actor.user.uid)
+      throw new Error("POSTING_STAFF_CREATE_RESULT_UNKNOWN_NO_RETRY");
+    return Object.freeze({staffId:reference.id,active:true,displayOrder:data.displayOrder});
+  },
+
+
   // P06: all mutations use existing postingFlyers schema. Document IDs never change.
   async createPostingFlyer(name) {
     const {user} = await getPostingActor();
