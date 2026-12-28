@@ -252,7 +252,16 @@
     if (!Number.isSafeInteger(steps) || steps < 0) throw new Error("INVALID_STAFF_STEPS");
     return steps;
   }
+  function getStaffIds(record){
+    const id=record?.staffId;
+    const ids=hasOwn(record,"staffIds")?record.staffIds:[id];
+    if(!Array.isArray(ids)||!ids.length||ids.length>8||ids[0]!==id||
+       ids.some(x=>typeof x!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(x))||
+       new Set(ids).size!==ids.length) throw new Error("INVALID_POSTING_STAFF_IDS");
+    return ids.slice();
+  }
   function assertActivity(record) {
+    getStaffIds(record);
     const type = activityType(record);
     if (!["normal", "staffOnly"].includes(type)) throw new Error("INVALID_ACTIVITY_TYPE");
     if (!Array.isArray(record.participants)) throw new Error("INVALID_PARTICIPANTS");
@@ -268,7 +277,7 @@
   }
 
   const api = Object.freeze({
-    activityType, parseStaffSteps, assertActivity,
+    activityType, parseStaffSteps, assertActivity, getStaffIds,
     STATUS_ACTIVE,
     STATUS_DELETED,
     MAX_FLYER_SELECTION,
