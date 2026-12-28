@@ -8,6 +8,7 @@ import {
   getFirestore,
   collection,
   getDocs,
+  getDocsFromServer,
   doc,
   getDoc,
   getDocFromServer,
@@ -1228,40 +1229,64 @@ window.SeedStudioFirestore = {
   },
 
 
-  // DEV-020: narrowly scoped one-person registration.
-  // This method is NOT invoked by the current UI; do not publish before the
-  // live Rules release, actor role and current staff master are verified.
+  // DEV-020: one approved registration, using the existing admin-only schema.
+  // A random release ID is fixed here so concurrent clicks/retries cannot
+  // create a second document. Existing staff documents are never written.
   async createPostingStaffSuzuki() {
+    if(config.projectId!=="seedstudio-936e9") throw new Error("POSTING_PROJECT_MISMATCH");
     const actor=await getPostingActor(getDocFromServer);
     if(actor.staff?.role!=="admin" || actor.staff?.active!==true ||
        auth.currentUser?.uid!==actor.user.uid) throw new Error("POSTING_ADMIN_REQUIRED");
-    const list=await getDocs(collection(db,"postingStaff"));
-    const existing=list.docs.map(snap=>({id:snap.id,...snap.data()}));
+    const list=await getDocsFromServer(collection(db,"postingStaff"));
+    const existing=list.docs.map(snap=>({id:snap.id,data:snap.data()}));
     const normalize=s=>String(s||"").replace(/[\s\u3000]+/g,"");
-    const displayName=String.fromCharCode(0x9234,0x6728,0x0020,0x7531,0x9999);
-    if(existing.some(x=>normalize(x.name)===normalize(displayName)))
-      throw new Error("POSTING_STAFF_ALREADY_REGISTERED");
+    const displayName="鈴木 由香";
+    const matches=existing.filter(x=>normalize(x.data.name)===normalize(displayName));
+    if(matches.length){
+      if(matches.length!==1 || matches[0].id==="S0003" || matches[0].data.staffId!==matches[0].id || matches[0].data.active!==true)
+        throw new Error("POSTING_STAFF_EXISTING_REVIEW_REQUIRED");
+      return Object.freeze({status:"already-registered",staffId:matches[0].id,active:true,
+        displayOrder:matches[0].data.displayOrder,unchangedBeforeCount:existing.length,
+        totalBeforeCount:existing.length,totalAfterCount:existing.length});
+    }
     const maxDisplayOrder=existing.reduce((max,x)=>
-      Math.max(max,Number.isInteger(x.displayOrder)?x.displayOrder:0),0);
-    const reference=doc(collection(db,"postingStaff"));
+      Math.max(max,Number.isInteger(x.data.displayOrder)?x.data.displayOrder:0),0);
+    if(!Number.isSafeInteger(maxDisplayOrder+1)) throw new Error("POSTING_STAFF_ORDER_INVALID");
+    const reference=doc(db,"postingStaff","vup1hjvJJe39WBbEFg6U");
     const payload={
       staffId:reference.id,name:displayName,active:true,
       displayOrder:maxDisplayOrder+1,
       createdAt:serverTimestamp(),createdByUid:actor.user.uid,
       updatedAt:serverTimestamp(),updatedByUid:actor.user.uid
     };
-    await runTransaction(db,async transaction=>{
+    const status=await runTransaction(db,async transaction=>{
       if(auth.currentUser?.uid!==actor.user.uid)throw new Error("POSTING_IDENTITY_MISMATCH");
       const existingNew=await transaction.get(reference);
-      if(existingNew.exists())throw new Error("POSTING_STAFF_ID_COLLISION");
+      if(existingNew.exists()){
+        const data=existingNew.data();
+        if(data.staffId===reference.id && normalize(data.name)===normalize(displayName) && data.active===true)
+          return "already-registered";
+        throw new Error("POSTING_STAFF_ID_COLLISION");
+      }
       transaction.set(reference,payload);
+      return "created";
     });
     const saved=await getDocFromServer(reference);
     const data=saved.exists()?saved.data():null;
     if(!data || data.staffId!==reference.id || normalize(data.name)!==normalize(displayName) ||
-       data.active!==true || data.createdByUid!==actor.user.uid)
+       data.active!==true || (status==="created" && data.createdByUid!==actor.user.uid))
       throw new Error("POSTING_STAFF_CREATE_RESULT_UNKNOWN_NO_RETRY");
-    return Object.freeze({staffId:reference.id,active:true,displayOrder:data.displayOrder});
+    const after=await getDocsFromServer(collection(db,"postingStaff"));
+    const afterById=new Map(after.docs.map(snap=>[snap.id,snap.data()]));
+    const canonical=value=>Array.isArray(value)?value.map(canonical):
+      value && typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+    for(const prior of existing){
+      if(!afterById.has(prior.id) || JSON.stringify(canonical(prior.data))!==JSON.stringify(canonical(afterById.get(prior.id))))
+        throw new Error("POSTING_EXISTING_STAFF_CHANGED_REVIEW_REQUIRED");
+    }
+    if(afterById.size!==existing.length+1) throw new Error("POSTING_STAFF_COUNT_CHANGED_REVIEW_REQUIRED");
+    return Object.freeze({status,staffId:reference.id,active:true,displayOrder:data.displayOrder,
+      unchangedBeforeCount:existing.length,totalBeforeCount:existing.length,totalAfterCount:afterById.size});
   },
 
 

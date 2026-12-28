@@ -20,9 +20,12 @@ test("staffOnly multiple staff accepted in pure model",()=>{
 test("duplicate and leader order rejected",()=>{
  for(const ids of [["S0001","S0001"],["S0002","S0001"],[]]){assert.throws(()=>core.assertActivity({...base,staffIds:ids}),/INVALID_POSTING_STAFF_IDS/);assert.throws(()=>model.assertActivity({...base,staffIds:ids}),/INVALID_POSTING_STAFF_IDS/)}
 });
-test("legacy and multi audit snapshots include stable staffIds",()=>{
- assert.deepEqual(core.auditSnapshot(base).staffIds,["S0001"]);
+test("audit snapshots preserve legacy field absence and copy explicit staffIds",()=>{
+ assert.equal(Object.hasOwn(core.auditSnapshot(base),"staffIds"),false);
  assert.deepEqual(core.auditSnapshot({...base,staffIds:["S0001","S0002"]}).staffIds,["S0001","S0002"]);
+ const explicit={...base,staffIds:["S0001"]};
+ const snapshot=core.auditSnapshot(explicit);snapshot.staffIds.push("S0002");
+ assert.deepEqual(explicit.staffIds,["S0001"]);
 });
 test("retry comparison sees staff membership changes",()=>{
  const a={...base,createdByUid:"actor",staffIds:["S0001","S0002"]};

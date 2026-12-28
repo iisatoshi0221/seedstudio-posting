@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>参加職員の登録｜SeedStudio Posting</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, "Yu Gothic", sans-serif; color: #243d32; background: #f4f7f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 36px 20px; }
+    main { max-width: 620px; margin: 0 auto; padding: 30px; background: #fff; border: 1px solid #dce5da; border-radius: 18px; }
+    .brand { margin: 0 0 12px; color: #56745e; font-size: .9rem; letter-spacing: .05em; }
+    h1 { margin: 0 0 22px; font-size: 1.55rem; }
+    .target { padding: 20px; border-radius: 12px; background: #f1f6ed; }
+    .target span { display: block; font-size: .9rem; color: #56745e; }
+    .target strong { display: block; margin-top: 7px; font-size: 1.65rem; }
+    p { line-height: 1.8; }
+    button { padding: 14px 20px; width: 100%; border: 0; border-radius: 10px; background: #32634a; color: white; font: inherit; font-weight: 700; cursor: pointer; }
+    button:disabled { background: #8a9b8f; cursor: default; }
+    button:focus-visible, a:focus-visible { outline: 3px solid #dfa839; outline-offset: 4px; }
+    #status { padding: 14px 0; min-height: 54px; }
+    #status[data-state="error"] { color: #a43730; }
+    #status[data-state="success"] { color: #256340; font-weight: 700; }
+    dl { margin: 10px 0 24px; }
+    dt { margin-top: 15px; color: #56745e; font-size: .88rem; }
+    dd { margin: 5px 0 0; overflow-wrap: anywhere; }
+    .account { font-size: .85rem; color: #56745e; overflow-wrap: anywhere; }
+    .back { display: inline-block; margin-top: 22px; color: #32634a; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="brand">SeedStudio Posting</p>
+    <h1>参加職員の登録</h1>
+    <section class="target" aria-label="今回の登録対象">
+      <span>登録対象・1名</span>
+      <strong>鈴木 由香</strong>
+    </section>
+    <p>鈴木由香さんをポスティングの参加職員に追加します。登録時に重複を確認し、新しいIDで追加した結果と既存の職員情報の保持を確認します。</p>
+    <p id="account" class="account"></p>
+    <div id="status" role="status" aria-live="polite">ログイン状態を確認しています…</div>
+    <button id="signInButton" type="button" hidden>管理者のGoogleアカウントでログイン</button>
+    <button id="registerButton" type="button" disabled hidden>鈴木由香さんを登録</button>
+    <dl id="result" hidden>
+      <dt>登録結果</dt><dd id="resultState"></dd>
+      <dt>登録ID</dt><dd id="staffId"></dd>
+      <dt>既存職員の確認</dt><dd id="protectedCount"></dd>
+      <dt id="totalLabel" hidden>登録後の参加職員数</dt><dd id="totalCount" hidden></dd>
+    </dl>
+    <a class="back" href="./">ポスティングに戻る</a>
+  </main>
+  <script src="./config.js?v=20261228-multistaff-r1"></script>
+  <script type="module">
+    import "./firebase.js?v=20261228-multistaff-r1";
+    const signInButton = document.getElementById("signInButton");
+    const registerButton = document.getElementById("registerButton");
+    const status = document.getElementById("status");
+    const account = document.getElementById("account");
+    let authState = null;
+    let attempted = false;
+    let pending = false;
+    const isAdmin = state => state?.signedIn === true && state.authorized === true &&
+      state.staff?.active === true && state.staff.role === "admin";
+    function showStatus(text, state = "") {
+      status.textContent = text;
+      status.dataset.state = state;
+    }
+    function renderAuth(state) {
+      authState = state;
+      account.textContent = state?.signedIn ? `ログイン中：${state.user?.email || state.user?.displayName || "Googleアカウント"}` : "";
+      signInButton.hidden = !!state?.signedIn || pending || attempted;
+      registerButton.hidden = !isAdmin(state);
+      registerButton.disabled = !isAdmin(state) || pending || attempted;
+      if (pending || attempted) return;
+      if (!state?.signedIn) showStatus("登録を行う管理者のGoogleアカウントでログインしてください。");
+      else if (!isAdmin(state)) showStatus("このアカウントには参加職員を追加する管理者権限がありません。", "error");
+      else showStatus("管理者としてログインしています。登録ボタンで鈴木由香さん1名を追加できます。");
+    }
+    signInButton.addEventListener("click", async () => {
+      signInButton.disabled = true;
+      showStatus("Googleログインを待っています…");
+      try { renderAuth(await window.SeedStudioAuth.signIn()); }
+      catch (_) { showStatus("ログインを完了できませんでした。Googleログインをもう一度開いてください。", "error"); }
+      finally { signInButton.disabled = false; }
+    });
+    registerButton.addEventListener("click", async () => {
+      if (pending || attempted || !isAdmin(authState)) return;
+      attempted = true;
+      pending = true;
+      registerButton.disabled = true;
+      registerButton.textContent = "登録結果を確認しています…";
+      showStatus("重複確認・登録・サーバーからの再取得を行っています。画面を開いたままお待ちください。");
+      try {
+        const result = await window.SeedStudioFirestore.createPostingStaffSuzuki();
+        if (!["created", "already-registered"].includes(result?.status) ||
+            typeof result.staffId !== "string" || !result.staffId || result.active !== true ||
+            !Number.isInteger(result.unchangedBeforeCount) || result.unchangedBeforeCount < 0) {
+          throw new Error("POSTING_STAFF_CREATE_RESULT_UNKNOWN_NO_RETRY");
+        }
+        document.getElementById("resultState").textContent = result.status === "created" ?
+          "登録完了・サーバーから再取得済み" : "登録済みの職員を確認しました（追加なし）";
+        document.getElementById("staffId").textContent = result.staffId;
+        document.getElementById("protectedCount").textContent = `${result.unchangedBeforeCount}名の情報を保持・確認済み`;
+        if (Number.isInteger(result.totalAfterCount)) {
+          document.getElementById("totalCount").textContent = `${result.totalAfterCount}名`;
+          document.getElementById("totalCount").hidden = false;
+          document.getElementById("totalLabel").hidden = false;
+        }
+        document.getElementById("result").hidden = false;
+        registerButton.textContent = "確認完了";
+        showStatus(result.status === "created" ? "鈴木由香さんの登録が完了しました。" : "鈴木由香さんは登録済みです。", "success");
+      } catch (error) {
+        const messages = {
+          POSTING_ADMIN_REQUIRED: "管理者権限を確認できなかったため、登録を停止しました。",
+          POSTING_IDENTITY_MISMATCH: "ログイン中のアカウントが変わったため、登録を停止しました。",
+          POSTING_STAFF_ALREADY_REGISTERED: "同名の職員が登録済みです。参加職員一覧で登録内容を確認してください。",
+          POSTING_STAFF_ID_COLLISION: "登録先のIDが使用済みのため、登録を停止しました。",
+          "permission-denied": "職員を登録する権限を確認できませんでした。",
+          POSTING_STAFF_CREATE_RESULT_UNKNOWN_NO_RETRY: "登録結果の確認が完了していません。再実行せず、サーバー上の登録状況を確認してください。"
+        };
+        showStatus(messages[error?.code || error?.message] || "登録または登録後の確認を完了できませんでした。再実行せず、登録状況を確認してください。", "error");
+        registerButton.textContent = "処理を停止しました";
+      } finally {
+        pending = false;
+        registerButton.disabled = true;
+      }
+    });
+    if (!window.SeedStudioAuth?.observe || !window.SeedStudioFirestore?.createPostingStaffSuzuki) {
+      showStatus("登録機能を読み込めませんでした。公開版の読み込み状態を確認してください。", "error");
+    } else {
+      window.SeedStudioAuth.observe(renderAuth);
+    }
+  </script>
+</body>
+</html>

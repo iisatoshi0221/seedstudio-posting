@@ -1822,10 +1822,10 @@
     select.disabled = type === "staffOnly";
     $$("#participantList input").forEach(input => {input.disabled = type === "staffOnly"; input.checked = false;});
     draft.participantIds = [];
+    delete draft.registrationMode;
     if (type !== "staffOnly") {status.textContent = ""; return;}
     // Keep the user's current staff choice while checking delegated access.
     const previouslySelectedStaffId = select.value || draft.staffId || "";
-    delete draft.registrationMode;
     draft.createdByUid = state.authState.user?.uid || "";
     status.textContent = "職員登録権限を確認しています…";
     try {
@@ -1845,6 +1845,9 @@
         select.value = access.staffId;
         status.textContent = "職員本人の活動として登録します。参加利用者は0名です。";
       }
+      draft.staffIds = selectedStaffIds(draft.staffId,
+        selectedCollaboratorIds("#postingStaffCollaborators"), draft.staffIds);
+      renderStaffCollaborators();
     } catch (error) {
       if (check !== registrationAccessCheck || state.draft !== draft || !isStaffOnly(draft)) return;
       status.textContent = "職員登録の権限を確認できません。登録を停止しています。管理者へ確認してください。";
@@ -2226,12 +2229,40 @@
   function selectedCollaboratorIds(container){
     return $$(container+" input[type=checkbox]:checked").map(el=>el.value);
   }
+  // Preserve member order when opening an existing record or syncing unchanged controls.
+  function selectedStaffIds(lead, checkedIds, previousIds = []) {
+    const selected = new Set(checkedIds.filter(id => id !== lead));
+    return [lead, ...new Set([...previousIds.filter(id => selected.has(id)), ...selected])];
+  }
+  function limitStaffCollaborators(container, ids) {
+    const full = ids.length >= 8;
+    $$(container + " input[type=checkbox]").forEach(input => {
+      input.disabled = full && !input.checked;
+    });
+  }
+  function changeStaffLead(draft, select, container, render) {
+    if (!draft) return;
+    const lead = select.value;
+    let ids;
+    try {
+      ids = postingStaffSelection().reassignLead(draft.staffId, lead,
+        selectedCollaboratorIds(container));
+    } catch (error) {
+      select.value = draft.staffId;
+      alert("参加職員は担当職員を含め8名まで選択できます。同行職員の選択を減らしてから担当職員を変更してください。");
+      return;
+    }
+    draft.staffId = lead;
+    draft.staffIds = ids;
+    render();
+  }
   function renderStaffCollaborators(){
     const box=$("#postingStaffCollaborators");if(!box||!state.draft)return;
     const lead=$("#staffSelect")?.value||state.draft.staffId;
     const selected=new Set(state.draft.staffIds||[state.draft.staffId]);
     const active=master.staff.filter(x=>x.active&&x.id!==lead);
     box.innerHTML=active.length?active.map(s=>`<label class="form-field"><input type="checkbox" value="${escapeHtml(s.id)}" ${selected.has(s.id)?"checked":""}> ${escapeHtml(s.name)}</label>`).join(""):"同行職員なし";
+    limitStaffCollaborators("#postingStaffCollaborators", [...selected]);
   }
   function renderHistoryStaffCollaborators(){
     const box=$("#historyStaffCollaborators");if(!box||!state.editDraft)return;
@@ -2239,6 +2270,7 @@
     const selected=new Set(state.editDraft.staffIds||[state.editDraft.staffId]);
     const ids=new Set([...master.staff.filter(x=>x.active&&x.id!==lead).map(x=>x.id),...selected].filter(x=>x!==lead));
     box.innerHTML=[...ids].map(id=>`<label class="form-field"><input type="checkbox" value="${escapeHtml(id)}" ${selected.has(id)?"checked":""}> ${escapeHtml(names.staff(id))}</label>`).join("")||"同行職員なし";
+    limitStaffCollaborators("#historyStaffCollaborators", [...selected]);
   }
   function staffNames(record){return staffIdsFor(record).map(names.staff).join("・");}
 
@@ -2419,7 +2451,7 @@
     }
 
     const lead=state.draft.staffId;
-    state.draft.staffIds=[lead,...selectedCollaboratorIds("#postingStaffCollaborators").filter(id=>id!==lead)];
+    state.draft.staffIds=selectedStaffIds(lead, selectedCollaboratorIds("#postingStaffCollaborators"), state.draft.staffIds);
     if (MULTI_FLYER_UI_ENABLED) {
       state.draft.flyerIds = registerFlyerUi?.getSelected() || [];
       state.draft.flyerId = state.draft.flyerIds[0] || "";
@@ -3718,9 +3750,7 @@
 
                   <small>
                     ${escapeHtml(
-                      names.staff(
-                        record.staffId
-                      )
+                      staffNames(record)
                     )}
                     <br>
 
@@ -4110,18 +4140,16 @@
   function historyLogChanges(
     log
   ) {
-    const before =
-      log?.before ||
-      {};
-
-    const after =
-      log?.after ||
-      {};
+    const before = { ...(log?.before || {}) };
+    const after = { ...(log?.after || {}) };
+    if (before.staffId && !Object.hasOwn(before, "staffIds")) before.staffIds = [before.staffId];
+    if (after.staffId && !Object.hasOwn(after, "staffIds")) after.staffIds = [after.staffId];
 
     const keys = [
       "activityType", "staffSteps",
       "postingDate",
       "staffId",
+      "staffIds",
       "flyerId",
       "flyerIds",
       "quantity",
@@ -5232,7 +5260,7 @@
       "";
 
     const lead=state.editDraft.staffId;
-    state.editDraft.staffIds=[lead,...selectedCollaboratorIds("#historyStaffCollaborators").filter(id=>id!==lead)];
+    state.editDraft.staffIds=selectedStaffIds(lead, selectedCollaboratorIds("#historyStaffCollaborators"), state.editDraft.staffIds);
     if (MULTI_FLYER_UI_ENABLED) {
       state.editDraft.flyerIds = editFlyerUi?.getSelected() || [];
       state.editDraft.flyerId = state.editDraft.flyerIds[0] || "";
@@ -7999,29 +8027,23 @@
 
   document.getElementById("historyEditStaff")?.addEventListener("change", () => {
     if(!state.editDraft)return;
-    const lead=$("#historyEditStaff").value;
-    const checked=selectedCollaboratorIds("#historyStaffCollaborators");
-    const oldLead=state.editDraft.staffId;
-    state.editDraft.staffId=lead;
-    state.editDraft.staffIds=postingStaffSelection().reassignLead(oldLead,lead,checked);
-    renderHistoryStaffCollaborators();
+    changeStaffLead(state.editDraft, $("#historyEditStaff"),
+      "#historyStaffCollaborators", renderHistoryStaffCollaborators);
   });
   document.getElementById("historyStaffCollaborators")?.addEventListener("change",()=>{
     if(!state.editDraft)return;const lead=$("#historyEditStaff").value;
-    state.editDraft.staffIds=[lead,...selectedCollaboratorIds("#historyStaffCollaborators").filter(id=>id!==lead)];
+    state.editDraft.staffIds=selectedStaffIds(lead, selectedCollaboratorIds("#historyStaffCollaborators"), state.editDraft.staffIds);
+    limitStaffCollaborators("#historyStaffCollaborators", state.editDraft.staffIds);
   });
   document.getElementById("staffSelect")?.addEventListener("change", () => {
     if(!state.draft)return;
-    const lead=$("#staffSelect").value;
-    const checked=selectedCollaboratorIds("#postingStaffCollaborators");
-    const oldLead=state.draft.staffId;
-    state.draft.staffId=lead;
-    state.draft.staffIds=postingStaffSelection().reassignLead(oldLead,lead,checked);
-    renderStaffCollaborators();
+    changeStaffLead(state.draft, $("#staffSelect"),
+      "#postingStaffCollaborators", renderStaffCollaborators);
   });
   document.getElementById("postingStaffCollaborators")?.addEventListener("change", () => {
     if(!state.draft)return;const lead=$("#staffSelect").value;
-    state.draft.staffIds=[lead,...selectedCollaboratorIds("#postingStaffCollaborators").filter(id=>id!==lead)];
+    state.draft.staffIds=selectedStaffIds(lead, selectedCollaboratorIds("#postingStaffCollaborators"), state.draft.staffIds);
+    limitStaffCollaborators("#postingStaffCollaborators", state.draft.staffIds);
   });
   document.getElementById("activityTypeSelect")?.addEventListener("change", selectActivityType);
   document.getElementById("staffStepsInput")?.addEventListener("input", renderConfirm);

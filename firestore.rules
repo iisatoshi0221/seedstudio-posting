@@ -1,6 +1,109 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+function s5User(u) { return /databases/$(database)/documents/users/$(u); }
+function s5Member(u) { return /databases/$(database)/documents/sites/seedstudio-kashiwa/spmSitePeople/$(u); }
+function s5Counter() { return /databases/$(database)/documents/userRegistrationControl/sequence; }
+function s5Receipt(op) { return /databases/$(database)/documents/userRegistrationReceipts/$(op); }
+function s5Operation(op) { return op is string && op.matches('[A-Za-z0-9_-]{8,100}'); }
+function s5Name(n) { return n is string && n.size() <= 100 && n.matches('.*[^[:space:]].*'); }
+function s5New(u,d) {
+ let seq=getAfter(s5Counter()).data;
+ let receipt=s5Receipt(d.operationId);
+ return d.keys().hasOnly(['userId','name','active','startDate','endDate','version','createdAt','createdBy','updatedAt','updatedBy','operationId','registrationRequestHash'])
+ && d.userId==u && u.matches('U[1-9][0-9]{3}') && s5Name(d.name) && d.active==true && liveDate(d.startDate) && d.endDate==null
+ && d.version is int && d.version==1 && d.createdAt==request.time && d.updatedAt==request.time && d.createdBy==request.auth.uid && d.updatedBy==request.auth.uid
+ && s5Operation(d.operationId) && d.registrationRequestHash.matches('[a-f0-9]{64}')
+ && seq.lastUserId==u && seq.operationId==d.operationId && seq.updatedAt==request.time && get(s5Counter()).data.lastNumber+1==seq.lastNumber
+ && !exists(receipt) && getAfter(receipt).data.requestHash==d.registrationRequestHash
+ && !exists(s5Member(u)) && existsAfter(s5Member(u));
+}
+function s5Next(d) {
+ let old=resource.data;
+ return d.keys().hasOnly(['lastNumber','lastUserId','operationId','updatedBy','updatedAt'])
+ && old.lastNumber is int && old.lastNumber>=1001 && old.lastNumber<9999 && old.lastUserId=='U'+string(old.lastNumber)
+ && d.lastNumber is int && d.lastNumber==old.lastNumber+1 && d.lastUserId=='U'+string(d.lastNumber)
+ && s5Operation(d.operationId) && d.updatedBy==request.auth.uid && d.updatedAt==request.time
+ && !exists(s5User(d.lastUserId)) && getAfter(s5User(d.lastUserId)).data.operationId==d.operationId;
+}
+function s5Ack(op,d) {
+ let p=s5User(d.userId);
+ return d.keys().hasOnly(['userId','operationId','requestHash','createdAt','createdBy'])
+ && d.operationId==op && s5Operation(op) && d.createdAt==request.time && d.createdBy==request.auth.uid
+ && d.userId.matches('U[1-9][0-9]{3}') && !exists(p) && getAfter(p).data.operationId==op && getAfter(p).data.registrationRequestHash==d.requestHash;
+}
+function s5NewMember(u,m){
+ let p=s5User(u);
+ return !exists(p) && m=={'schemaVersion':1,'kind':'user','personId':u,'siteId':'seedstudio-kashiwa','displayName':getAfter(p).data.name,'active':true,'workTarget':false,'rideTarget':false,'driverRegistered':false,'card':null};
+}
+function s5Rename(u,d) {
+ let old=resource.data;
+ let member=s5Member(u);
+ let m=get(member).data;
+ let h=/databases/$(database)/documents/users/$(u)/changes/$(d.operationId);
+ return d.diff(old).affectedKeys().hasOnly(['name','version','updatedAt','updatedBy','operationId'])
+ && old.userId==u && old.active==true && s5Name(d.name) && old.name!=d.name && d.version is int && d.version==old.get('version',0)+1
+ && d.updatedAt==request.time && d.updatedBy==request.auth.uid && s5Operation(d.operationId)
+ && m.kind=='user' && m.personId==u && m.siteId=='seedstudio-kashiwa' && m.active==true && m.schemaVersion==1 && s5Name(m.displayName)
+ && getAfter(member).data.displayName==(m.displayName==old.name?d.name:m.displayName)
+ && !exists(h) && existsAfter(h);
+}
+function s5Change(u,op,h){
+ let p=s5User(u);
+ let d=getAfter(p).data;
+ return d.operationId==op && d.updatedAt==request.time && d.version==get(p).data.get('version',0)+1
+ && h=={'userId':u,'operationId':op,'version':d.version,'actor':request.auth.uid,'updatedAt':request.time,'nameBefore':get(p).data.name,'nameAfter':d.name};
+}
+function s5Display(u,m){
+ let p=s5User(u);
+ let d=getAfter(p).data;
+ return resource.data.displayName==get(p).data.name && d.name!=get(p).data.name && d.updatedAt==request.time
+ && m.diff(resource.data).affectedKeys().hasOnly(['displayName']) && m.displayName==d.name;
+}
+match /userRegistrationControl/sequence {
+ allow get: if isActiveAdmin();
+ allow update: if isActiveAdmin() && s5Next(request.resource.data);
+}
+match /userRegistrationReceipts/{op} {
+ allow get: if isActiveAdmin() && s5Operation(op);
+ allow create: if isActiveAdmin() && s5Ack(op,request.resource.data);
+}
+match /users/{u} {
+ allow create: if isActiveAdmin() && s5New(u,request.resource.data);
+ allow update: if isActiveAdmin() && u.matches('U[0-9]{4}') && s5Rename(u,request.resource.data);
+ match /changes/{op} {
+  allow get: if isActiveAdmin() && s5Operation(op);
+  allow create: if isActiveAdmin() && u.matches('U[0-9]{4}') && s5Change(u,op,request.resource.data);
+ }
+}
+match /sites/seedstudio-kashiwa/spmSitePeople/{u} {
+ allow get: if isActiveAdmin() && u.matches('U[0-9]{4}');
+ allow create: if isActiveAdmin() && u.matches('U[1-9][0-9]{3}') && s5NewMember(u,request.resource.data);
+ allow update: if isActiveAdmin() && u.matches('U[0-9]{4}') && s5Display(u,request.resource.data);
+}
+
+function s5Covered(d) {
+ let month=d.date[0:7];
+ let g=getAfter(/databases/$(database)/documents/schedulePresence/$(month)).data;
+ return g.ready==true && d.date in g.days;
+}
+function s5Extend(month,g){
+ let old=resource.data;
+ let p=/databases/$(database)/documents/userSchedulePlans/$(g.witness);
+ let d=getAfter(p).data;
+ return old.ready==true && g.ready==true && g.diff(old).affectedKeys().hasOnly(['days','witness'])
+ && g.witness.matches('U[0-9]{4}-[0-9]{4}-[0-9]{2}-[0-9]{2}') && !exists(p)
+ && d.actor==request.auth.uid && d.updatedAt==request.time && d.date[0:7]==month
+ && old.days is list && g.days is list && !(d.date in old.days)
+ && g.days.size()==old.days.size()+1 && g.days.size()<=31
+ && g.days.toSet()==old.days.toSet().union([d.date].toSet()) && g.days.toSet().size()==g.days.size();
+}
+match /schedulePresence/{m} {
+ allow get: if isActiveStaff() && m.matches('[0-9]{4}-[0-9]{2}');
+ allow update: if isActiveStaff() && s5Extend(m,request.resource.data);
+}
+
+
     function isActiveAdmin() {
       return request.auth != null
         && get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.active == true
@@ -153,6 +256,17 @@ service cloud.firestore {
     // ============================================================
     // Generic validators
     // ============================================================
+
+    function isRequestSaveOpen(monthId) {
+      let month = shiftMonth(monthId);
+      return shiftMonthExists(monthId)
+        && month.status in ["REQUEST_OPEN", "SCHEDULING"]
+        && month.requestOpenAt is timestamp
+        && month.requestDeadline is timestamp
+        && month.requestOpenAt <= month.requestDeadline
+        && request.time >= month.requestOpenAt
+        && request.time <= month.requestDeadline;
+    }
 
     function isNullableString(value) {
       return value == null || value is string;
@@ -350,6 +464,197 @@ service cloud.firestore {
     }
 
 
+  function g15_staff() { let u=get(/databases/$(database)/documents/staff/$(request.auth.uid)).data; return request.auth != null && get(/databases/$(database)/documents/cleaningSites/seedstudio-kashiwa/config/default).data.state == 'ready' && u.active == true && u.role in ['admin','support'] && get(/databases/$(database)/documents/cleaningSites/seedstudio-kashiwa/operators/$(request.auth.uid)).data.active == true; }
+  function g15_siteOk(site) { return site == 'seedstudio-kashiwa'; }
+  function g15_currentControl(site) { return /databases/$(database)/documents/cleaningSites/$(site)/control/current; }
+  function g15_controlRevision(site) { return exists(g15_currentControl(site)) ? get(g15_currentControl(site)).data.historyRevision : 0; }
+
+  function g15_partition(all,a,b,c) {
+   let combined=a.concat(b).concat(c);
+   return a is list && b is list && c is list && combined.size() == all.size() && combined.toSet() == all.toSet();
+  }
+  function g15_identityOk(p,date) {
+   let all=p.participantIds;
+   let effective=p.effectiveParticipantIds;
+   let assigned=p.assignedParticipantIds;
+   return
+   p.keys().hasOnly(['schemaVersion','date','counts','participantIds','qualificationGroups','rarityGroups','pByEligibility','assignmentGroups','effectiveParticipantIds','assignedParticipantIds'])
+   && p.schemaVersion is int && p.schemaVersion in [1,3] && p.date == date && date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+   && all is list && all.size() > 0 && all.size() <= 70 && all.toSet().size() == all.size()
+   && all.join('|').matches('gch_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(\\|gch_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})*')
+   && effective is list && effective.size() > 0 && effective.toSet().size() == effective.size() && all.hasAll(effective)
+   && assigned is list && assigned.toSet().size() == assigned.size() && effective.hasAll(assigned);
+  }
+  function g15_qualificationOk(p) {
+   let q=p.qualificationGroups;
+   let b=p.pByEligibility;
+
+   return
+   q.keys().hasOnly(['eligible','ineligible','unknown'])
+   && g15_partition(p.participantIds,q.eligible,q.ineligible,q.unknown)
+   && q.eligible.hasAll(p.assignmentGroups.smoking)
+   && b.keys().hasOnly(['eligible','ineligible','unknown'])
+   && b.eligible is number && b.eligible >= 0 && b.eligible <= 1
+   && b.ineligible is number && b.ineligible >= 0 && b.ineligible <= 1
+   && b.unknown is number && b.unknown >= 0 && b.unknown <= 1
+   ;
+  }
+  function g15_initialRanks(p) {
+   let r=p.rarityGroups;
+   return ((p.schemaVersion == 1 && r.keys().hasOnly(['R','SR','SSR']) && g15_partition(p.participantIds,r.R,r.SR,r.SSR))
+       || (p.schemaVersion == 3 && r.keys().hasOnly(['R','SR','SSR','ULTRA_SSR'])
+           && r.SSR is list && r.ULTRA_SSR is list && r.ULTRA_SSR.size()>0
+           && g15_partition(p.participantIds,r.R,r.SR,r.SSR.concat(r.ULTRA_SSR))));
+  }
+  // Nonnegative and <=70 follow from list size and the unique assigned subset
+  // of <=70 day participants; retain integer/list type and exact size checks.
+  function g15_countOk(n,ids) {return n is int && ids is list && ids.size() == n;}
+  function g15_groupCountsOk(p) {
+   let c=p.counts;
+   let g=p.assignmentGroups;
+   return g15_countOk(c.smoking,g.smoking) && g15_countOk(c.toilet,g.toilet) && g15_countOk(c.vacuum,g.vacuum) && g15_countOk(c.wiper,g.wiper) && g15_countOk(c.sink,g.sink) && g15_countOk(c.garbage,g.garbage) && g15_countOk(c.glass,g.glass) && g15_countOk(c.basket,g.basket);
+  }
+  function g15_payloadOk(p,date) {
+   let g=p.assignmentGroups;
+   let assigned=g.smoking.concat(g.toilet).concat(g.vacuum).concat(g.wiper).concat(g.sink).concat(g.garbage).concat(g.glass).concat(g.basket);
+   return g15_identityOk(p,date) && g15_qualificationOk(p)
+    && p.counts.keys().hasOnly(["smoking", "toilet", "vacuum", "wiper", "sink", "garbage", "glass", "basket"])
+    && p.assignmentGroups.keys().hasOnly(["smoking", "toilet", "vacuum", "wiper", "sink", "garbage", "glass", "basket"])
+    && g15_groupCountsOk(p) && assigned.size() == p.assignedParticipantIds.size() && assigned.toSet() == p.assignedParticipantIds.toSet();
+  }
+  function g15_correctionOk(old,p) {
+   let n=p.counts;
+   let o=old.counts;
+   return old.schemaVersion == p.schemaVersion && old.participantIds == p.participantIds && old.rarityGroups == p.rarityGroups && n.smoking <= o.smoking && n.toilet <= o.toilet && n.vacuum <= o.vacuum && n.wiper <= o.wiper && n.sink <= o.sink && n.garbage <= o.garbage && n.glass <= o.glass && n.basket <= o.basket;
+  }
+  function g15_configPath(site) {return /databases/$(database)/documents/cleaningSites/$(site)/config/default;}
+  function g15_indexPath(site) {return /databases/$(database)/documents/cleaningSites/$(site)/catalogValidation/current;}
+  function g15_personPath(site,id) {return /databases/$(database)/documents/cleaningSites/$(site)/participants/$(id);}
+  function g15_ready(site) {
+    let before=get(g15_configPath(site)).data;
+    return before.state == 'ready' && before == getAfter(g15_configPath(site)).data;
+  }
+  function g15_admin() {return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.role == 'admin';}
+  function g15_unique(ids) {return ids is list && ids.toSet().size() == ids.size();}
+  function g15_indexShape(v) {
+    let all=v.participantIds;
+    let q=v.qualificationGroups;
+    return v.keys().hasOnly(['schemaVersion','catalogRevision','participantIds','activeParticipantIds','qualificationGroups','changedParticipantId','operationId','updatedBy','updatedAt'])
+      && v.schemaVersion == 1 && v.catalogRevision is int && v.catalogRevision >= 0
+      && g15_unique(all) && g15_unique(v.activeParticipantIds) && all.hasAll(v.activeParticipantIds)
+      && q.keys().hasOnly(['eligible','ineligible','unknown']) && g15_partition(all,q.eligible,q.ineligible,q.unknown);
+  }
+  function g15_personShape(p,id) {
+    return p.id == id && p.active == true && p.qualificationTypes == ['smokingArea']
+      && p.smokingAreaEligibility in ['eligible','ineligible','unknown']
+      && p.version is int && p.operationId is string && p.operationId.size() >= 8
+      && p.updatedBy == request.auth.uid && p.updatedAt == request.time;
+  }
+  function g15_mutation(site,id,p) {
+    let old=get(g15_personPath(site,id)).data;
+    return old.version is int && p.version == old.version+1 && p.operationId != old.operationId
+      && old.smokingAreaEligibility != p.smokingAreaEligibility
+      && p.diff(old).affectedKeys().hasOnly(['smokingAreaEligibility','version','operationId','updatedBy','updatedAt']);
+  }
+  function g15_delta(groupBefore,groupAfter,id,include) {
+    return groupAfter.toSet() == groupBefore.toSet().difference([id].toSet()).union(include ? [id].toSet() : [].toSet());
+  }
+  function g15_indexDelta(old,v,p,id) {
+    let a=old.qualificationGroups;
+    let b=v.qualificationGroups;
+    return v.participantIds.toSet() == old.participantIds.toSet().union([id].toSet())
+      && g15_delta(old.activeParticipantIds,v.activeParticipantIds,id,p.active)
+      && g15_delta(a.eligible,b.eligible,id,p.smokingAreaEligibility == 'eligible')
+      && g15_delta(a.ineligible,b.ineligible,id,p.smokingAreaEligibility == 'ineligible')
+      && g15_delta(a.unknown,b.unknown,id,p.smokingAreaEligibility == 'unknown');
+  }
+  function g15_indexWriteOk(site) {
+    let v=request.resource.data;
+    let old=resource.data;
+    let id=v.changedParticipantId;
+    let p=getAfter(g15_personPath(site,id)).data;
+    return g15_staff() && g15_siteOk(site) && g15_ready(site) && g15_indexShape(v)
+      && v.catalogRevision == old.catalogRevision+1 && v.operationId != old.operationId
+      && v.updatedBy == request.auth.uid && v.updatedAt == request.time
+      && v.operationId == p.operationId && g15_personShape(p,id) && g15_mutation(site,id,p)
+      && (exists(g15_personPath(site,id)) == (id in old.participantIds)) && g15_indexDelta(old,v,p,id);
+  }
+  function g15_personWriteOk(site,id) {
+    let v=getAfter(g15_indexPath(site)).data;
+    let old=get(g15_indexPath(site)).data;
+    let p=request.resource.data;
+    return g15_staff() && g15_siteOk(site) && g15_ready(site) && g15_personShape(p,id) && g15_mutation(site,id,p)
+      && v.catalogRevision == old.catalogRevision+1 && v.changedParticipantId == id && v.operationId == p.operationId;
+  }
+  function g15_initialDayOk(site,d) {
+    let v=get(g15_indexPath(site)).data;
+    let p=d.payload;
+    let q=v.qualificationGroups;
+    return v == getAfter(g15_indexPath(site)).data && d.initialCatalogRevision == v.catalogRevision
+      && v.participantIds.hasAll(p.participantIds) && v.activeParticipantIds.hasAll(p.effectiveParticipantIds)
+      && q.eligible.hasAll(p.qualificationGroups.eligible) && q.ineligible.hasAll(p.qualificationGroups.ineligible) && q.unknown.hasAll(p.qualificationGroups.unknown)
+      && d.initialQualificationGroups == p.qualificationGroups && d.initialEffectiveParticipantIds == p.effectiveParticipantIds;
+  }
+  function g15_correctionPermission(old,d) {
+    let p=d.payload;
+    let prior=old.payload;
+    return d.diff(old).affectedKeys().hasOnly(['payload','contentHash','version','operationId','updatedBy','historyRevision','updatedAt'])
+      && (g15_admin() || (p.qualificationGroups == prior.qualificationGroups && prior.effectiveParticipantIds.hasAll(p.effectiveParticipantIds)));
+  }
+  function g15_dayWriteOk(site,date) {
+    let d=request.resource.data;
+    let c=getAfter(g15_currentControl(site)).data;
+    return g15_siteOk(site) && g15_ready(site)
+      && d.keys().hasOnly(['payload','contentHash','version','operationId','updatedBy','historyRevision','updatedAt','initialCatalogRevision','initialQualificationGroups','initialEffectiveParticipantIds'])
+      && d.updatedBy == request.auth.uid && d.updatedAt == request.time && d.version is int && d.historyRevision is int
+      && d.initialCatalogRevision is int
+      && d.operationId is string && d.operationId.size() >= 8 && d.contentHash is string && d.contentHash.size() == 64
+      && d.historyRevision == g15_controlRevision(site)+1 && c.historyRevision == d.historyRevision && c.operationId == d.operationId && c.date == date
+      && g15_payloadOk(d.payload,date);
+  }
+  // DEV015 candidate, separate from transport grants.
+  match /sites/{site}/spmSitePeople/{pid} {
+    allow get: if g15_siteOk(site) && g15_staff() && resource.data.active && resource.data.workTarget && resource.data.kind=="user";
+  }
+  match /cleaningSites/{site}/links/{id} {allow get: if g15_siteOk(site) && g15_staff();}
+  match /cleaningSites/{site}/consents/{pid} {allow get: if g15_siteOk(site) && g15_staff();}
+  match /sites/{site}/rideCards/{pid}/versions/{version} {
+    allow get: if g15_siteOk(site) && g15_staff() && g15_tvAllowed(site,pid) && g15_currentCard(site,pid,version,resource.data);
+  }
+  function g15_currentCard(site,pid,v,x) {
+    let p=get(/databases/$(database)/documents/sites/$(site)/spmSitePeople/$(pid)).data;
+    return p.active && p.workTarget && p.kind=='user' && p.siteId==site && p.personId==pid
+      && x.siteId==site && x.personId==pid && x.version==v && p.card.version==v
+      && x.cardId==p.card.cardId && x.sourceSha256==p.card.sha256;
+  }
+  function g15_tvAllowed(site,pid) {
+    let c=get(/databases/$(database)/documents/cleaningSites/$(site)/consents/$(pid)).data;
+    return c.reference is string && c.reference.size()>0 && c.confirmedAt is string && c.confirmedAt.size()>0 && c.personId == pid && c.name == true && c.character == true && c.scope == 'site-tv'
+      && c.active == true && c.get('revokedAt',null) == null
+      && ((c.get('expiryPolicy','FIXED') == 'UNTIL_REVOKED' && c.revokedAt == null && c.expiresAt == null)
+       || (c.get('expiryPolicy','FIXED') == 'FIXED' && c.expiresAt is timestamp && c.expiresAt > request.time));
+  }
+  match /cleaningSites/{site}/operators/{uid} {allow get: if g15_siteOk(site) && request.auth != null && request.auth.uid == uid;}
+  match /cleaningSites/{site}/config/default {allow read: if g15_staff() && g15_siteOk(site); allow write: if false;}
+  match /cleaningSites/{site}/participants/{id} {allow read: if g15_staff() && g15_siteOk(site); allow update: if g15_personWriteOk(site,id); allow delete: if false;}
+  match /cleaningSites/{site}/catalogValidation/current {allow read: if g15_staff() && g15_siteOk(site); allow update: if g15_indexWriteOk(site); allow create,delete: if false;}
+  match /cleaningSites/{site}/days/{date} {
+    allow read: if g15_staff() && g15_siteOk(site);
+    allow create: if g15_siteOk(site) && g15_staff() ? (g15_dayWriteOk(site,date) && g15_initialRanks(request.resource.data.payload) && request.resource.data.version == 1 && g15_initialDayOk(site,request.resource.data)) : false;
+    allow update: if g15_siteOk(site) && g15_staff() ? (g15_dayWriteOk(site,date) && request.resource.data.version == resource.data.version+1 && request.resource.data.operationId != resource.data.operationId && g15_correctionOk(resource.data.payload,request.resource.data.payload) && g15_correctionPermission(resource.data,request.resource.data)) : false;
+    allow delete: if false;
+  }
+  match /cleaningSites/{site}/control/current {
+    allow read: if g15_staff() && g15_siteOk(site);
+    allow create,update: if g15_staff() && g15_siteOk(site) && g15_ready(site)
+      && request.resource.data.keys().hasOnly(['historyRevision','operationId','date','updatedAt'])
+      && request.resource.data.historyRevision is int && request.resource.data.historyRevision == g15_controlRevision(site)+1 && request.resource.data.updatedAt == request.time
+      && getAfter(/databases/$(database)/documents/cleaningSites/$(site)/days/$(request.resource.data.date)).data.historyRevision == request.resource.data.historyRevision
+      && getAfter(/databases/$(database)/documents/cleaningSites/$(site)/days/$(request.resource.data.date)).data.operationId == request.resource.data.operationId
+      && (!exists(/databases/$(database)/documents/cleaningSites/$(site)/days/$(request.resource.data.date)) || get(/databases/$(database)/documents/cleaningSites/$(site)/days/$(request.resource.data.date)).data.historyRevision != request.resource.data.historyRevision);
+    allow delete: if false;
+  }
+
     match /sites/{siteId} {
 
       allow get: if isShiftMember(siteId);
@@ -508,16 +813,67 @@ service cloud.firestore {
 
     match /shiftMonths/{monthId} {
 
-      allow get, list: if signedIn()
+      allow list: if signedIn()
         && authIdentityExists()
         && resource.data.siteId is string
         && isShiftMember(resource.data.siteId);
 
-      // Shift Confirmation Architecture v1.0 = B
-      //
-      // createShiftMonth(), confirmShiftMonth(), version changes,
-      // deadline changes etc. are Trusted Server operations.
-      allow create, update, delete: if false;
+      // DEV-022: existing reads unchanged; missing-month get for a valid Kashiwa manager only.
+      allow get: if (resource != null
+          && signedIn()
+          && authIdentityExists()
+          && resource.data.siteId is string
+          && isShiftMember(resource.data.siteId))
+        || (resource == null
+          && monthId.matches('seedstudio-kashiwa_[0-9]{4}-(0[1-9]|1[0-2])')
+          && isShiftManager('seedstudio-kashiwa')
+          && currentPersonId() is string
+          && currentPersonId().size() > 0
+          && shiftMembership('seedstudio-kashiwa', currentPersonId()).siteId == 'seedstudio-kashiwa'
+          && shiftMembership('seedstudio-kashiwa', currentPersonId()).personId == currentPersonId());
+
+      // Spark month creation only. Existing workflow and children remain unchanged.
+      function validNewMonth() {
+        let d = request.resource.data;
+        let parts = d.yearMonth.split('-');
+        let year = int(parts[0]);
+        let month = int(parts[1]);
+        let previousYear = month == 1 ? year - 1 : year;
+        let previousMonth = month == 1 ? 12 : month - 1;
+        return d.keys().hasAll(['siteId','yearMonth','status','currentVersion','confirmedAt','requestOpenAt','requestDeadline'])
+          && d.keys().hasOnly(['siteId','yearMonth','status','currentVersion','confirmedAt','requestOpenAt','requestDeadline'])
+          && d.siteId == 'seedstudio-kashiwa'
+          && d.yearMonth.matches('[0-9]{4}-(0[1-9]|1[0-2])')
+          && d.yearMonth >= '2026-12'
+          && monthId == d.siteId + '_' + d.yearMonth
+          && d.status == 'SCHEDULING' && d.currentVersion == null && d.confirmedAt == null
+          && d.requestOpenAt is timestamp && d.requestDeadline is timestamp
+          && d.requestOpenAt == timestamp.date(previousYear, previousMonth, 1) - duration.value(9, 'h')
+          && d.requestDeadline == timestamp.date(previousYear, previousMonth, 25) + duration.value(53999, 's');
+      }
+      allow create: if isShiftManager('seedstudio-kashiwa') && validNewMonth();
+      function confirming() {
+        let before = shiftMonth(monthId);
+        let after = getAfter(/databases/$(database)/documents/shiftMonths/$(monthId)).data;
+        return isShiftManager(before.siteId)
+          && before.siteId == 'seedstudio-kashiwa'
+          && monthId == before.siteId + '_' + before.yearMonth
+          && before.status in ['REQUEST_OPEN','SCHEDULING']
+          && before.currentVersion == null
+          && after.status == 'CONFIRMED' && after.currentVersion == 'v1'
+          && after.confirmedAt == request.time
+          && after.diff(before).affectedKeys().hasOnly(['status','currentVersion','confirmedAt']);
+      }
+      function linkedVersion() {
+        let path = /databases/$(database)/documents/shiftMonths/$(monthId)/versions/v1;
+        let version = getAfter(path).data;
+        return !exists(path)
+          && version.versionId == 'v1' && version.siteId == monthSiteId(monthId)
+          && version.yearMonth == shiftMonth(monthId).yearMonth
+          && version.confirmedAt == request.time && version.confirmedBy == currentPersonId();
+      }
+      allow update: if confirming() && linkedVersion();
+      allow delete: if false;
 
 
       // ==========================================================
@@ -543,7 +899,7 @@ service cloud.firestore {
         allow create: if shiftMonthExists(monthId)
           && isSelf(personId)
           && isShiftMember(monthSiteId(monthId))
-          && isRequestOpen(monthId)
+          && isRequestSaveOpen(monthId)
 
           && request.resource.data.keys().hasAll([
             "personId",
@@ -581,7 +937,7 @@ service cloud.firestore {
         allow update: if shiftMonthExists(monthId)
           && isSelf(personId)
           && isShiftMember(monthSiteId(monthId))
-          && isRequestOpen(monthId)
+          && isRequestSaveOpen(monthId)
 
           // Owner is immutable.
           && request.resource.data.personId
@@ -643,12 +999,25 @@ service cloud.firestore {
 
         allow get: if shiftMonthExists(monthId)
           && (
+            isShiftManager(monthSiteId(monthId))
+            ||
             (
-              isSelf(resource.data.personId)
+              resource != null
+              && isSelf(resource.data.personId)
               && isShiftMember(monthSiteId(monthId))
             )
             ||
-            isShiftManager(monthSiteId(monthId))
+            (
+              resource == null
+              && signedIn()
+              && authIdentityExists()
+              && isShiftMember(monthSiteId(monthId))
+              && requestId.size() == currentPersonId().size() + 11
+              && requestId[0:currentPersonId().size()] == currentPersonId()
+              && requestId[currentPersonId().size():currentPersonId().size() + 1] == "_"
+              && isWorkDateInMonth(monthId,
+                requestId[currentPersonId().size() + 1:requestId.size()])
+            )
           );
 
 
@@ -670,7 +1039,7 @@ service cloud.firestore {
 
         allow create: if shiftMonthExists(monthId)
           && isShiftMember(monthSiteId(monthId))
-          && isRequestOpen(monthId)
+          && isRequestSaveOpen(monthId)
 
           && request.resource.data.keys().hasAll([
             "personId",
@@ -731,7 +1100,7 @@ service cloud.firestore {
 
         allow update: if shiftMonthExists(monthId)
           && isShiftMember(monthSiteId(monthId))
-          && isRequestOpen(monthId)
+          && isRequestSaveOpen(monthId)
 
           // Ownership / identity are immutable.
           && resource.data.personId
@@ -958,28 +1327,29 @@ service cloud.firestore {
       // ==========================================================
 
       match /versions/{versionId} {
-
-        allow get, list: if shiftMonthExists(monthId)
-          && isShiftMember(monthSiteId(monthId));
-
-        // Trusted Server only.
-        allow create, update, delete: if false;
-
+        allow get, list: if shiftMonthExists(monthId) && isShiftMember(monthSiteId(monthId));
+        allow create: if versionId == 'v1' && confirming() && linkedVersion()
+          && request.resource.data.keys().hasAll(['versionId','siteId','yearMonth','confirmedAt','confirmedBy','entryCount'])
+          && request.resource.data.keys().hasOnly(['versionId','siteId','yearMonth','confirmedAt','confirmedBy','entryCount'])
+          && request.resource.data.entryCount is int
+          && request.resource.data.entryCount > 0 && request.resource.data.entryCount <= 450;
+        allow update, delete: if false;
 
         match /entries/{entryId} {
-
-          allow get, list: if shiftMonthExists(monthId)
-            && (
-              (
-                isSelf(resource.data.personId)
-                && isShiftMember(monthSiteId(monthId))
-              )
-              ||
-              isShiftManager(monthSiteId(monthId))
-            );
-
-          // Trusted Server only.
-          allow create, update, delete: if false;
+          allow get, list: if shiftMonthExists(monthId) && (
+            (isSelf(resource.data.personId) && isShiftMember(monthSiteId(monthId)))
+            || isShiftManager(monthSiteId(monthId)));
+          allow create: if versionId == 'v1' && confirming() && linkedVersion()
+            && request.resource.data.keys().hasAll(['personId','workDate','decision','startTime','endTime'])
+            && request.resource.data.keys().hasOnly(['personId','workDate','decision','startTime','endTime'])
+            && request.resource.data.personId is string && request.resource.data.personId.size() > 0
+            && entryId == request.resource.data.personId + '_' + request.resource.data.workDate
+            && isWorkDateInMonth(monthId,request.resource.data.workDate)
+            && ((request.resource.data.decision == 'WORK'
+                && validTimeRange(request.resource.data.startTime,request.resource.data.endTime))
+              || (request.resource.data.decision in ['OFF','FLEXIBLE']
+                && request.resource.data.startTime == null && request.resource.data.endTime == null));
+          allow update, delete: if false;
         }
       }
 
@@ -2226,7 +2596,7 @@ service cloud.firestore {
             '^[a-zA-Z0-9-]{1,80}$'
           )
           && d.updatedAt == request.time
-          && schedulePermitted(d);
+          && schedulePermitted(d) && s5Covered(d);
       }
 
       function linkedHistory(d) {
@@ -2865,41 +3235,108 @@ match /postingRecords/{postingId} {
     return data.get('version', 1);
   }
 
+  // DEC-121: 1–8 unique flyers, with the first ID kept as representative.
+  function postingFlyerSelectionValid(data) {
+    let ids = data.get('flyerIds', []);
+    return data.flyerId is string
+      && data.flyerId.matches('^[A-Za-z0-9_-]{1,128}$')
+      && (
+        !data.keys().hasAny(['flyerIds'])
+        || (
+          data.flyerIds is list
+          && data.flyerIds.size() >= 1
+          && data.flyerIds.size() <= 8
+          && data.flyerIds[0] == data.flyerId
+          && data.flyerIds.toSet().size() == data.flyerIds.size()
+          && (ids.size() <= 0 || (ids[0] is string && ids[0].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 1 || (ids[1] is string && ids[1].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 2 || (ids[2] is string && ids[2].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 3 || (ids[3] is string && ids[3].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 4 || (ids[4] is string && ids[4].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 5 || (ids[5] is string && ids[5].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 6 || (ids[6] is string && ids[6].matches('^[A-Za-z0-9_-]{1,128}$')))
+      && (ids.size() <= 7 || (ids[7] is string && ids[7].matches('^[A-Za-z0-9_-]{1,128}$')))
+        )
+      );
+  }
+
+
+  function postingSelf(data) {
+    let actor = get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+    let target = get(/databases/$(database)/documents/postingStaff/$(data.staffId)).data;
+    return actor.get('postingStaffId', '') == data.staffId
+      && target.staffId == data.staffId && target.active == true
+      && target.get('authUid', '') == request.auth.uid;
+  }
+  // Explicitly delegated staff-only registration from an authorized shared account.
+  // No implicit delegation from admin role and no email-string wildcard.
+  function postingDelegatedCreate(data) {
+    let actor = get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+    let target = get(/databases/$(database)/documents/postingStaff/$(data.staffId)).data;
+    return data.get('activityType', 'normal') == 'staffOnly'
+      && data.get('registrationMode', '') == 'delegated'
+      && actor.get('postingDelegation', {}).get('staffOnlyCreate', false) == true
+      && data.staffId.matches('^[A-Za-z0-9_-]{1,128}$')
+      && target.staffId == data.staffId
+      && target.active == true;
+  }
+  function postingCreateIdentity(data) {
+    return data.get('activityType', 'normal') == 'staffOnly'
+      ? (data.keys().hasAny(['registrationMode'])
+          ? postingDelegatedCreate(data)
+          : postingSelf(data))
+      : !data.keys().hasAny(['registrationMode']);
+  }
+  function postingActivityValid(data) {
+    let type = data.get('activityType', 'normal');
+    return type == 'staffOnly'
+      ? data.participants.size() == 0
+        && data.keys().hasAll(['staffSteps'])
+        && (data.staffSteps == null || (data.staffSteps is int
+          && data.staffSteps >= 0 && data.staffSteps <= 9007199254740991))
+      : type == 'normal' && data.participants.size() > 0
+        && !data.keys().hasAny(['staffSteps']);
+  }
+  function postingActivityUnchanged() {
+    return !request.resource.data.diff(resource.data).affectedKeys()
+      .hasAny(resource.data.get('activityType', 'normal') == 'staffOnly'
+        ? ['activityType', 'staffId', 'registrationMode'] : ['activityType', 'registrationMode']);
+  }
+  function postingMayEdit(data) {
+    return data.get('activityType', 'normal') != 'staffOnly'
+      || isActiveAdmin()
+      || (data.get('registrationMode', '') != 'delegated'
+        && data.createdByUid == request.auth.uid && postingSelf(data));
+  }
+
+  // DEV-020: optional ordered staff selection; historical single-staff records stay valid.
+  function postingStaffSelectionValid(data) {
+    let ids = data.get('staffIds', []);
+    return !data.keys().hasAny(['staffIds'])
+      || (ids is list
+        && ids.size() >= 1 && ids.size() <= 8
+        && ids[0] == data.staffId
+        && ids.toSet().size() == ids.size()
+        && (ids.size() <= 0 || (ids[0] is string && ids[0].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 1 || (ids[1] is string && ids[1].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 2 || (ids[2] is string && ids[2].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 3 || (ids[3] is string && ids[3].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 4 || (ids[4] is string && ids[4].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 5 || (ids[5] is string && ids[5].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 6 || (ids[6] is string && ids[6].matches('^[A-Za-z0-9_-]{1,128}$')))
+        && (ids.size() <= 7 || (ids[7] is string && ids[7].matches('^[A-Za-z0-9_-]{1,128}$'))));
+  }
+
   function postingBusinessFieldsValid(data) {
     return data.id == postingId
       && data.postingDate is string
       && data.staffId is string
-      && (!data.keys().hasAny(['staffIds']) || (
-        data.staffIds is list
-        && data.staffIds.size() > 0
-        && data.staffIds.size() <= 8
-        && data.staffIds[0] == data.staffId
-        && data.staffIds.toSet().size() == data.staffIds.size()
-      ))
-      && data.flyerId is string
+      && postingStaffSelectionValid(data)
+      && postingFlyerSelectionValid(data)
       && data.quantity is int
       && data.quantity > 0
       && data.participants is list
-      && (
-        (
-          data.get('activityType', 'normal') == 'normal'
-          && data.participants.size() > 0
-          && !data.keys().hasAny(['staffSteps', 'registrationMode'])
-        )
-        || (
-          data.get('activityType', 'normal') == 'staffOnly'
-          && data.participants.size() == 0
-          && data.keys().hasAll(['staffSteps'])
-          && (
-            data.staffSteps == null
-            || (data.staffSteps is int && data.staffSteps >= 0)
-          )
-          && (
-            !data.keys().hasAny(['registrationMode'])
-            || data.registrationMode == 'delegated'
-          )
-        )
-      )
+      && postingActivityValid(data)
       && data.area is map
       && data.createdAt is string
       && data.createdByUid is string
@@ -2928,16 +3365,12 @@ match /postingRecords/{postingId} {
         'deleteReason',
         'deleteComment'
       ])
-      && data.keys().hasOnly([
+      && data.keys().hasOnly(['activityType', 'staffSteps', 'registrationMode', 'staffIds', 
         'id',
         'postingDate',
         'staffId',
-        'staffIds',
         'flyerId',
         'flyerIds',
-        'activityType',
-        'staffSteps',
-        'registrationMode',
         'quantity',
         'participants',
         'area',
@@ -2969,16 +3402,11 @@ match /postingRecords/{postingId} {
         'createdByUid',
         'createdByEmail'
       ])
-      && data.keys().hasOnly([
+      && data.keys().hasOnly(['activityType', 'staffSteps', 'registrationMode', 'staffIds', 
         'id',
         'postingDate',
         'staffId',
-        'staffIds',
         'flyerId',
-        'flyerIds',
-        'activityType',
-        'staffSteps',
-        'registrationMode',
         'quantity',
         'participants',
         'area',
@@ -2987,19 +3415,63 @@ match /postingRecords/{postingId} {
         'createdByEmail'
       ])
       && postingBusinessFieldsValid(data)
-      && data.createdByUid == request.auth.uid;
+      && data.createdByUid == request.auth.uid
+      && postingCreateIdentity(data);
+  }
+
+  function postingMultiFlyerCreate(data) {
+    return data.keys().hasAll([
+      'id', 'postingDate', 'staffId', 'flyerId', 'flyerIds',
+      'quantity', 'participants', 'area', 'createdAt',
+      'createdByUid', 'createdByEmail'
+    ])
+    && data.keys().hasOnly(['activityType', 'staffSteps', 'registrationMode', 'staffIds', 
+      'id', 'postingDate', 'staffId', 'flyerId', 'flyerIds',
+      'quantity', 'participants', 'area', 'createdAt',
+      'createdByUid', 'createdByEmail'
+    ])
+    && postingBusinessFieldsValid(data)
+    && data.createdByUid == request.auth.uid
+      && postingCreateIdentity(data);
+  }
+
+  function postingBaseSnapshot(data) {
+    return data.keys().hasAny(['flyerIds'])
+      ? {
+          'postingDate': data.postingDate,
+          'staffId': data.staffId,
+          'flyerId': data.flyerId,
+          'flyerIds': data.flyerIds,
+          'quantity': data.quantity,
+          'participants': data.participants,
+          'area': data.area
+        }
+      : {
+          'postingDate': data.postingDate,
+          'staffId': data.staffId,
+          'flyerId': data.flyerId,
+          'quantity': data.quantity,
+          'participants': data.participants,
+          'area': data.area
+        };
   }
 
   function postingSnapshot(data) {
-    return {
-      'postingDate': data.postingDate,
-      'staffId': data.staffId,
-      'staffIds': data.get('staffIds', [data.staffId]),
-      'flyerId': data.flyerId,
-      'quantity': data.quantity,
-      'participants': data.participants,
-      'area': data.area
-    };
+    return data.get('activityType', 'normal') == 'staffOnly'
+      ? (data.keys().hasAny(['flyerIds']) ? {'postingDate':data.postingDate, 'staffId':data.staffId, 'flyerId':data.flyerId, 'quantity':data.quantity, 'participants':data.participants, 'area':data.area, 'activityType':data.activityType, 'staffSteps':data.staffSteps, 'flyerIds':data.flyerIds} : {'postingDate':data.postingDate, 'staffId':data.staffId, 'flyerId':data.flyerId, 'quantity':data.quantity, 'participants':data.participants, 'area':data.area, 'activityType':data.activityType, 'staffSteps':data.staffSteps})
+      : (data.keys().hasAny(['activityType'])
+        ? (data.keys().hasAny(['flyerIds']) ? {'postingDate':data.postingDate, 'staffId':data.staffId, 'flyerId':data.flyerId, 'quantity':data.quantity, 'participants':data.participants, 'area':data.area, 'activityType':data.activityType, 'flyerIds':data.flyerIds} : {'postingDate':data.postingDate, 'staffId':data.staffId, 'flyerId':data.flyerId, 'quantity':data.quantity, 'participants':data.participants, 'area':data.area, 'activityType':data.activityType})
+        : postingBaseSnapshot(data));
+  }
+
+  // Preserve the established snapshot shape and require exact staffIds presence/value.
+  // Old clients can still edit legacy records; collaborators cannot disappear from logs.
+  function postingSnapshotMatches(snapshot, data) {
+    return snapshot is map
+      && snapshot.diff(postingSnapshot(data)).affectedKeys().hasOnly(['staffIds'])
+      && (data.keys().hasAny(['staffIds'])
+        ? snapshot.keys().hasAll(['staffIds']) && snapshot.staffIds == data.staffIds
+        : !snapshot.keys().hasAny(['staffIds']));
   }
 
   function postingLogPath(operationId) {
@@ -3014,8 +3486,8 @@ match /postingRecords/{postingId} {
       && log.action == action
       && log.versionBefore == beforeVersion
       && log.versionAfter == next.version
-      && log.before == postingSnapshot(resource.data)
-      && log.after == postingSnapshot(next)
+      && postingSnapshotMatches(log.before, resource.data)
+      && postingSnapshotMatches(log.after, next)
       && log.actorUid == request.auth.uid
       && log.operationId == next.operationId
       && log.changedAt == request.time
@@ -3037,7 +3509,10 @@ match /postingRecords/{postingId} {
   // is migrated to v2 in a later phase.
   allow create:
     if isActiveMealStaff()
-      && postingLegacyCreate(request.resource.data);
+      && (
+        postingLegacyCreate(request.resource.data)
+        || postingMultiFlyerCreate(request.resource.data)
+      );
 
   // Ordinary edit:
   // admin/support, active record only, immutable creation metadata,
@@ -3047,6 +3522,8 @@ match /postingRecords/{postingId} {
 
       && postingStatus(resource.data) == 'active'
       && postingStatus(request.resource.data) == 'active'
+      && postingActivityUnchanged()
+      && postingMayEdit(resource.data)
 
       && postingV2Keys(request.resource.data)
       && postingBusinessFieldsValid(request.resource.data)
@@ -3077,10 +3554,22 @@ match /postingRecords/{postingId} {
           'staffId',
           'staffIds',
           'flyerId',
+          'flyerIds',
           'quantity',
           'participants',
+          'staffSteps',
           'area'
         ])
+
+      // Old clients must not discard a stored staff selection.
+      && (!resource.data.keys().hasAny(['staffIds'])
+        || request.resource.data.keys().hasAny(['staffIds']))
+
+      // Old clients must not drop flyerIds from a multi-flyer record.
+      && (
+        !resource.data.keys().hasAny(['flyerIds'])
+        || request.resource.data.keys().hasAny(['flyerIds'])
+      )
 
       && postingLinkedLog(
         request.resource.data,
@@ -3094,6 +3583,7 @@ match /postingRecords/{postingId} {
 
       && postingStatus(resource.data) == 'active'
       && postingStatus(request.resource.data) == 'deleted'
+      && postingActivityUnchanged()
 
       && postingV2Keys(request.resource.data)
       && postingBusinessFieldsValid(request.resource.data)
@@ -3101,8 +3591,10 @@ match /postingRecords/{postingId} {
       && request.resource.data.id == resource.data.id
       && request.resource.data.postingDate == resource.data.postingDate
       && request.resource.data.staffId == resource.data.staffId
-      && request.resource.data.get('staffIds', [request.resource.data.staffId]) == resource.data.get('staffIds', [resource.data.staffId])
+      && request.resource.data.get('staffIds', null) == resource.data.get('staffIds', null)
       && request.resource.data.flyerId == resource.data.flyerId
+      && request.resource.data.get('flyerIds', null) == resource.data.get('flyerIds', null)
+      && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['staffSteps'])
       && request.resource.data.quantity == resource.data.quantity
       && request.resource.data.participants == resource.data.participants
       && request.resource.data.area == resource.data.area
@@ -3191,8 +3683,7 @@ match /postingRecords/{postingId} {
         && next.version == data.versionAfter
         && next.updatedByUid == data.actorUid
         && next.updatedAt == request.time
-        && data.after == postingSnapshot(next)
-        && data.before == postingSnapshot(get(parentPath).data);
+        && postingVersion(get(parentPath).data) == data.versionBefore;
     }
 
     allow get, list:
@@ -3342,6 +3833,7 @@ match /postingStaff/{staffId} {
   // 新規作成は admin のみ
   allow create:
     if isActiveAdmin()
+        && !request.resource.data.keys().hasAny(['authUid'])
 
     && request.resource.data.keys().hasAll([
       'staffId',
@@ -3354,7 +3846,7 @@ match /postingStaff/{staffId} {
       'updatedByUid'
     ])
 
-    && request.resource.data.keys().hasOnly([
+    && request.resource.data.keys().hasOnly(['authUid', 
       'staffId',
       'name',
       'active',
@@ -3389,6 +3881,7 @@ match /postingStaff/{staffId} {
   // 更新は admin のみ
   allow update:
     if isActiveAdmin()
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['authUid'])
 
     && request.resource.data.keys().hasAll([
       'staffId',
@@ -3401,7 +3894,7 @@ match /postingStaff/{staffId} {
       'updatedByUid'
     ])
 
-    && request.resource.data.keys().hasOnly([
+    && request.resource.data.keys().hasOnly(['authUid', 
       'staffId',
       'name',
       'active',
@@ -3476,9 +3969,9 @@ match /postingFlyers/{flyerId} {
     if isActiveMealStaff();
 
 
-  // 新規作成は admin のみ
+  // active admin/support が追加可能
   allow create:
-    if isActiveAdmin()
+    if isActiveMealStaff()
 
     && request.resource.data.keys().hasAll([
       'flyerId',
@@ -3523,9 +4016,9 @@ match /postingFlyers/{flyerId} {
     && request.resource.data.updatedAt == request.time;
 
 
-  // 更新は admin のみ
+  // active admin/support が名称変更・アーカイブ可能
   allow update:
-    if isActiveAdmin()
+    if isActiveMealStaff()
 
     && request.resource.data.keys().hasAll([
       'flyerId',
@@ -3563,8 +4056,7 @@ match /postingFlyers/{flyerId} {
 
     && request.resource.data.active is bool
 
-    && request.resource.data.displayOrder is int
-    && request.resource.data.displayOrder >= 0
+    && request.resource.data.displayOrder == resource.data.displayOrder
 
     // 更新者・更新日時
     && request.resource.data.updatedByUid == request.auth.uid
@@ -3580,7 +4072,12 @@ match /postingFlyers/{flyerId} {
           'displayOrder',
           'updatedAt',
           'updatedByUid'
-        ]);
+        ])
+    && (isActiveAdmin() || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'active', 'updatedAt', 'updatedByUid'
+        ]))
+    && (isActiveAdmin() || request.resource.data.active == resource.data.active
+          || (resource.data.active == true && request.resource.data.active == false));
 
 
   // 過去履歴との整合性維持のため物理削除は禁止
@@ -3589,6 +4086,547 @@ match /postingFlyers/{flyerId} {
 }
 
 
+    // DEV-013 STEP16-B: read-only protection status, administrator only.
+    match /schedulePresence/{month} {
+      allow get: if isActiveAdmin();
+      allow list, create, update, delete: if false;
+    }
+    // DEV-027 H candidate — isolated evaluation only; not approved for deployment.
+    match /sites/{siteId} {
+      function rideAccess() {
+        return get(/databases/$(database)/documents/sites/$(siteId)/rideAccess/$(request.auth.uid)).data;
+      }
+      function rideRole(roles) {
+        return request.auth != null && rideAccess().uid == request.auth.uid
+          && rideAccess().siteId == siteId && rideAccess().schemaVersion == 1
+          && rideAccess().active == true && rideAccess().role in roles;
+      }
+      function rideStaff() {
+        return rideRole(['admin','operator']) && isActiveStaff();
+      }
+      function rideAdmin() { return rideStaff() && rideAccess().role == 'admin'; }
+      function rideMonitor(display) {
+        return rideRole(['monitor']) && rideAccess().displayId == display;
+      }
+      function rideId(v) { return v is string && v.matches('^[A-Za-z0-9_-]{1,128}$'); }
+      function rideDate(v) { return liveDate(v); }
+      function dayPath(d) { return /databases/$(database)/documents/sites/$(siteId)/rideDays/$(d); }
+      function versionPath(d,v) { return /databases/$(database)/documents/sites/$(siteId)/rideDays/$(d)/versions/$(v); }
+      function receiptPath(d,o) { return /databases/$(database)/documents/sites/$(siteId)/rideDays/$(d)/operations/$(o); }
+      function statusPath(d) { return /databases/$(database)/documents/sites/$(siteId)/rideDisplays/$(d)/status/current; }
+      function controlPath(d) { return /databases/$(database)/documents/sites/$(siteId)/rideDisplays/$(d)/control/current; }
+      function vehiclePath(v) { return /databases/$(database)/documents/sites/$(siteId)/rideVehicles/$(v); }
+      function carValid(c,cap) {
+        return c.keys().hasAll(['enabled','capacity','driverPersonId','userIds'])
+          && c.keys().hasOnly(['enabled','capacity','driverPersonId','userIds'])
+          && c.enabled is bool && c.capacity is int && c.capacity >= 1 && c.capacity <= cap
+          && (c.driverPersonId == null || rideId(c.driverPersonId))
+          && c.userIds is list && c.userIds.size() <= c.capacity
+          && (c.enabled || (c.driverPersonId == null && c.userIds.size() == 0));
+      }
+      function allocationValid(x) {
+        let a = x.vehicles['2727'];
+        let b = x.vehicles['2728'];
+        let c = x.vehicles['2729'];
+        let members = a.userIds.concat(b.userIds).concat(c.userIds).concat(x.excludedUserIds);
+        let drivers = [a.driverPersonId,b.driverPersonId,c.driverPersonId].removeAll([null]);
+        return x.vehicles.keys().hasOnly(['2727','2728','2729'])
+          && carValid(a,7) && carValid(b,6) && carValid(c,6)
+          && x.excludedUserIds is list && x.manualOverrides is list
+          && members.size() == members.toSet().size()
+          && drivers.size() == drivers.toSet().size()
+          && x.manualOverrides.size() == x.manualOverrides.toSet().size();
+      }
+      function sameAllocation(a,b) {
+        return a.vehicles == b.vehicles && a.excludedUserIds == b.excludedUserIds
+          && a.manualOverrides == b.manualOverrides;
+      }
+      function dayValid(x,d) {
+        return x.keys().hasOnly(['schemaVersion','siteId','date','revision','vehicles','excludedUserIds','manualOverrides','currentVersionId','updatedBy','updatedAt','lastOperationId'])
+          && x.schemaVersion == 1 && x.siteId == siteId && x.date == d && rideDate(d)
+          && x.revision is int && x.revision > 0 && allocationValid(x)
+          && (x.currentVersionId == null || rideId(x.currentVersionId))
+          && rideId(x.lastOperationId) && x.updatedBy == request.auth.uid && x.updatedAt == request.time;
+      }
+      function initialCar(c,id,cap) {
+        return !exists(vehiclePath(id)) ? (c.capacity == cap && c.enabled == true)
+          : (c.capacity == get(vehiclePath(id)).data.capacity && c.enabled == get(vehiclePath(id)).data.enabled);
+      }
+      function linkedReceipt(x,d) {
+        let r = getAfter(receiptPath(d,x.lastOperationId)).data;
+        return r.actorUid == request.auth.uid && r.createdAt == request.time && r.day == x;
+      }
+      function newVersionLinked(x,old,d) {
+        let v = getAfter(versionPath(d,x.currentVersionId)).data;
+        return v.versionId == x.currentVersionId && v.sourceRevision == old.revision
+          && v.confirmedAt == request.time && v.confirmedBy == request.auth.uid
+          && sameAllocation(v,old) && sameAllocation(x,old)
+          && getAfter(receiptPath(d,x.lastOperationId)).data.version == v;
+      }
+      function versionValid(v,d,id) {
+        return v.keys().hasOnly(['schemaVersion','siteId','date','versionId','sourceRevision','vehicles','excludedUserIds','manualOverrides','confirmedBy','confirmedAt'])
+          && v.schemaVersion == 1 && v.siteId == siteId && v.date == d && v.versionId == id
+          && rideId(id) && v.sourceRevision is int && v.sourceRevision > 0
+          && v.confirmedBy == request.auth.uid && v.confirmedAt == request.time
+          && allocationValid(v)
+          && (v.vehicles['2727'].userIds.size() == 0 || v.vehicles['2727'].driverPersonId != null)
+          && (v.vehicles['2728'].userIds.size() == 0 || v.vehicles['2728'].driverPersonId != null)
+          && (v.vehicles['2729'].userIds.size() == 0 || v.vehicles['2729'].driverPersonId != null)
+          && v.vehicles['2727'].userIds.size()+v.vehicles['2728'].userIds.size()+v.vehicles['2729'].userIds.size() > 0;
+      }
+      function linkedDayVersion(v,d,id) {
+        let old = get(dayPath(d)).data;
+        let next = getAfter(dayPath(d)).data;
+        return old.revision == v.sourceRevision && next.revision == old.revision + 1
+          && next.currentVersionId == id && old.currentVersionId != id
+          && next.updatedAt == request.time && sameAllocation(v,old) && sameAllocation(v,next);
+      }
+      // Read the grant once. Pass the requested version explicitly from its match.
+      function monitorVersion(d,id,v,display) {
+        let s = get(statusPath(display)).data;
+        let c = get(controlPath(display)).data;
+        return s.monitorUid == request.auth.uid && fresh(s)
+          && sameSession(c,s) && c.target.date == d && c.target.versionId == id
+          && c.target.revision == v.sourceRevision
+          && ((c.type == 'PREPARE' && c.seq == s.seq+1 && commandLive(c))
+            || (s.target == c.target && s.seq == c.seq && s.phase in ['READY','PLAYING','PAUSED','DISPLAYED']));
+      }
+      // Staff retain full confirmed-version access; monitor reads only the projection.
+      function versionRead(d,id,v) { return rideStaff(); }
+      function presentationPath(d,v) { return /databases/$(database)/documents/sites/$(siteId)/rideDays/$(d)/presentations/$(v); }
+      function presentationPersonPath(d,v,p) { return /databases/$(database)/documents/sites/$(siteId)/rideDays/$(d)/presentations/$(v)/people/$(p); }
+      function sitePersonPath(p) { return /databases/$(database)/documents/sites/$(siteId)/spmSitePeople/$(p); }
+      function projectionCar(p,v) {
+        return p.keys().hasOnly(['enabled','capacity','driverPersonId','userIds'])
+          && p.enabled == v.enabled && p.capacity == v.capacity && p.userIds == v.userIds
+          && p.driverPersonId == (v.userIds.size() == 0 ? null : v.driverPersonId);
+      }
+      function projectionMatches(p,d,v) {
+        let source = get(versionPath(d,v)).data;
+        return p.keys().hasOnly(['schemaVersion','siteId','target','vehicles'])
+          && p.schemaVersion == 1 && p.siteId == siteId && targetValid(p.target)
+          && p.target.date == d && p.target.versionId == v && p.target.revision == source.sourceRevision
+          && p.vehicles.keys().hasOnly(['2727','2728','2729'])
+          && projectionCar(p.vehicles['2727'],source.vehicles['2727'])
+          && projectionCar(p.vehicles['2728'],source.vehicles['2728'])
+          && projectionCar(p.vehicles['2729'],source.vehicles['2729']);
+      }
+      function monitorTarget(t,display) {
+        let s = get(statusPath(display)).data;
+        let c = get(controlPath(display)).data;
+        return s.monitorUid == request.auth.uid && fresh(s) && sameSession(c,s) && c.target == t
+          && ((c.type == 'PREPARE' && c.seq == s.seq+1 && commandLive(c))
+          || (s.target == c.target && s.seq == c.seq && s.phase in ['READY','PLAYING','PAUSED','DISPLAYED']));
+      }
+      function selectedPerson(p,id,kind) {
+        let a = p.vehicles['2727']; let b = p.vehicles['2728']; let c = p.vehicles['2729'];
+        return (kind == 'user' && id in a.userIds.concat(b.userIds).concat(c.userIds))
+          || (kind == 'staff' && id in [a.driverPersonId,b.driverPersonId,c.driverPersonId]);
+      }
+      function projectionPersonValid(x,id,d,v) {
+        let source = get(sitePersonPath(id)).data;
+        let p = get(presentationPath(d,v)).data;
+        return x.keys().hasOnly(['personId','kind','displayName','card']) && x.personId == id
+          && source.schemaVersion == 1 && source.siteId == siteId && source.personId == id
+          && source.active == true && x.kind == source.kind && x.displayName == source.displayName
+          && x.card != null && x.card == source.card && selectedPerson(p,id,x.kind)
+          && ((x.kind == 'user' && source.rideTarget == true) || (x.kind == 'staff' && source.driverRegistered == true));
+      }
+      function monitorProjection(p) {
+        let g = rideAccess();
+        return g.uid == request.auth.uid && g.siteId == siteId && g.schemaVersion == 1 && g.active == true
+          && g.role == 'monitor' && rideId(g.displayId) && monitorTarget(p.target,g.displayId);
+      }
+      function monitorCard(id,v,x) {
+        let g = rideAccess();
+        let c = get(controlPath(g.displayId)).data;
+        let p = get(presentationPath(c.target.date,c.target.versionId)).data;
+        let person = get(presentationPersonPath(c.target.date,c.target.versionId,id)).data;
+        return g.uid == request.auth.uid && g.siteId == siteId && g.schemaVersion == 1 && g.active == true
+          && g.role == 'monitor' && rideId(g.displayId) && p.target == c.target && monitorTarget(p.target,g.displayId)
+          && person.personId == id && selectedPerson(p,id,person.kind)
+          && person.card.version == v && x.siteId == siteId && x.personId == id && x.version == v
+          && x.cardId == person.card.cardId && x.sourceSha256 == person.card.sha256;
+      }
+      match /spmSitePeople/{personId} {
+        allow get, list: if rideStaff();
+        allow create, update, delete: if false;
+      }
+      match /rideCards/{personId}/versions/{cardVersion} {
+        allow get: if request.auth != null && (rideStaff() || monitorCard(personId,cardVersion,resource.data));
+        allow list, create, update, delete: if false;
+      }
+      match /rideAccess/{uid} {
+        allow get: if request.auth != null && request.auth.uid == uid;
+        allow list, create, update, delete: if false;
+      }
+      match /rideDays/{date} {
+        allow get: if rideStaff();
+        allow create: if rideStaff() && dayValid(request.resource.data,date)
+          && request.resource.data.revision == 1 && request.resource.data.currentVersionId == null
+          && initialCar(request.resource.data.vehicles['2727'],'2727',7)
+          && initialCar(request.resource.data.vehicles['2728'],'2728',6)
+          && initialCar(request.resource.data.vehicles['2729'],'2729',6)
+          && linkedReceipt(request.resource.data,date);
+        allow update: if rideStaff() && dayValid(request.resource.data,date)
+          && request.resource.data.revision == resource.data.revision+1
+          && request.resource.data.vehicles['2727'].capacity == resource.data.vehicles['2727'].capacity
+          && request.resource.data.vehicles['2728'].capacity == resource.data.vehicles['2728'].capacity
+          && request.resource.data.vehicles['2729'].capacity == resource.data.vehicles['2729'].capacity
+          && linkedReceipt(request.resource.data,date)
+          && (request.resource.data.currentVersionId == resource.data.currentVersionId
+            || newVersionLinked(request.resource.data,resource.data,date));
+        allow list, delete: if false;
+        match /versions/{versionId} {
+          allow get: if request.auth != null && versionRead(date,versionId,resource == null ? null : resource.data);
+          allow create: if rideStaff() && versionValid(request.resource.data,date,versionId)
+            && linkedDayVersion(request.resource.data,date,versionId);
+          allow list, update, delete: if false;
+        }
+        match /presentations/{versionId} {
+          allow get: if request.auth != null && (rideStaff() || monitorProjection(resource.data));
+          allow create: if rideStaff() && projectionMatches(request.resource.data,date,versionId);
+          allow list, update, delete: if false;
+          match /people/{personId} {
+            allow get: if request.auth != null && (rideStaff() || (monitorProjection(get(presentationPath(date,versionId)).data)
+              && selectedPerson(get(presentationPath(date,versionId)).data,personId,resource.data.kind)));
+            allow create: if rideStaff() && projectionPersonValid(request.resource.data,personId,date,versionId);
+            allow list, update, delete: if false;
+          }
+        }
+        match /operations/{operationId} {
+          allow get: if rideStaff() && (resource == null || resource.data.actorUid == request.auth.uid);
+          allow create: if rideStaff() && request.resource.data.keys().hasOnly(['schemaVersion','siteId','date','operationId','actorUid','signature','day','version','preference','createdAt'])
+            && request.resource.data.schemaVersion == 1 && request.resource.data.siteId == siteId
+            && request.resource.data.date == date && request.resource.data.operationId == operationId
+            && request.resource.data.actorUid == request.auth.uid && request.resource.data.createdAt == request.time
+            && request.resource.data.signature is string
+            && request.resource.data.day == getAfter(dayPath(date)).data
+            && request.resource.data.day.lastOperationId == operationId
+            && request.resource.data.day.updatedAt == request.time
+            && (request.resource.data.version == null || (request.resource.data.version.confirmedAt == request.time && request.resource.data.version == getAfter(versionPath(date,request.resource.data.day.currentVersionId)).data));
+          allow list, update, delete: if false;
+        }
+      }
+      function settingValid(x,id) {
+        return x.schemaVersion == 1 && x.siteId == siteId && x.id == id && rideId(id)
+          && x.enabled is bool && x.revision is int && x.revision > 0
+          && x.updatedBy == request.auth.uid && x.updatedAt == request.time;
+      }
+      match /ridePreferences/{personId} {
+        function valid(x) { return settingValid(x,personId) && x.keys().hasOnly(['schemaVersion','siteId','id','enabled','revision','updatedBy','updatedAt']); }
+        allow get: if rideStaff();
+        allow create: if rideStaff() && valid(request.resource.data) && request.resource.data.revision == 1;
+        allow update: if rideStaff() && valid(request.resource.data) && request.resource.data.revision == resource.data.revision+1;
+        allow list, delete: if false;
+      }
+      match /rideVehicles/{vehicleId} {
+        function valid(x) { return settingValid(x,vehicleId) && x.keys().hasOnly(['schemaVersion','siteId','id','enabled','capacity','revision','updatedBy','updatedAt'])
+          && vehicleId in ['2727','2728','2729'] && x.capacity is int && x.capacity >= 1 && x.capacity <= (vehicleId == '2727' ? 7 : 6); }
+        allow get: if rideStaff();
+        allow create: if rideAdmin() && valid(request.resource.data) && request.resource.data.revision == 1;
+        allow update: if rideAdmin() && valid(request.resource.data) && request.resource.data.revision == resource.data.revision+1;
+        allow list, delete: if false;
+        match /operations/{operationId} {
+          allow get: if rideAdmin() && (resource == null || resource.data.actorUid == request.auth.uid);
+          allow create: if rideAdmin() && request.resource.data.keys().hasOnly(['actorUid','signature','vehicle','createdAt'])
+            && request.resource.data.actorUid == request.auth.uid && request.resource.data.createdAt == request.time
+            && request.resource.data.signature is string && request.resource.data.vehicle == getAfter(vehiclePath(vehicleId)).data
+            && request.resource.data.vehicle.updatedAt == request.time;
+          allow list, update, delete: if false;
+        }
+      }
+      function sameSession(a,b) { return a.sessionId == b.sessionId && a.epoch == b.epoch; }
+      function fresh(s) { return s.phase != 'OFFLINE' && s.heartbeatAt <= request.time
+        && request.time <= s.heartbeatAt + duration.value(s.phase == 'STANDBY' ? 150 : 25,'s'); }
+      function commandLive(c) { return c.issuedAt <= request.time && request.time <= c.issuedAt + duration.value(30,'s')
+        && request.time.toMillis() <= c.expiresAtMs; }
+      function targetValid(t) { return t is map && t.keys().hasOnly(['date','revision','versionId','digest'])
+        && rideDate(t.date) && t.revision is int && t.revision > 0 && rideId(t.versionId)
+        && t.digest is string && t.digest.matches('^[a-f0-9]{64}$'); }
+      function targetExists(t) { let v = get(versionPath(t.date,t.versionId)).data; return v.siteId == siteId && v.date == t.date && v.versionId == t.versionId && v.sourceRevision == t.revision; }
+      function manualCar(t,id) {
+        let p = get(presentationPath(t.date,t.versionId)).data;
+        let car = p.vehicles[id];
+        return p.target == t && car.enabled == true && car.userIds.size() > 0;
+      }
+      function legalCommand(c,s) {
+        return (c.type == 'PREPARE' && s.phase in ['STANDBY','READY','DISPLAYED','PREPARING'] && targetExists(c.target) && get(presentationPath(c.target.date,c.target.versionId)).data.target == c.target)
+          || (c.target == s.target && ((c.type == 'START' && s.phase == 'READY' && s.ack == s.seq)
+            || (c.type == 'PAUSE' && s.phase == 'PLAYING') || (c.type == 'RESUME' && s.phase == 'PAUSED')
+            || (c.type == 'STOP' && s.phase in ['PLAYING','PAUSED'])
+            || (s.phase == 'DISPLAYED' && (c.type == 'SHOW_LIST'
+              || (c.type == 'SHOW_CAR_2727' && manualCar(c.target,'2727'))
+              || (c.type == 'SHOW_CAR_2728' && manualCar(c.target,'2728'))
+              || (c.type == 'SHOW_CAR_2729' && manualCar(c.target,'2729'))))));
+      }
+      function commandValid(c,display) {
+        let s = get(statusPath(display)).data;
+        return c.keys().hasOnly(['siteId','displayId','sessionId','epoch','seq','type','target','issuedBy','issuedAt','expiresAtMs'])
+          && c.siteId == siteId && c.displayId == display && sameSession(c,s) && fresh(s)
+          && c.seq is int && c.seq == s.seq+1 && c.issuedBy == request.auth.uid && c.issuedAt == request.time
+          && c.expiresAtMs is int && c.expiresAtMs >= request.time.toMillis()
+          && c.expiresAtMs <= request.time.toMillis()+35000 && targetValid(c.target) && legalCommand(c,s);
+      }
+      function statusValid(s,display) {
+        return s.keys().hasOnly(['siteId','displayId','sessionId','epoch','seq','phase','target','ack','monitorUid','heartbeatAt'])
+          && s.siteId == siteId && s.displayId == display && s.monitorUid == request.auth.uid
+          && rideId(s.sessionId) && s.epoch is int && s.epoch > 0 && s.seq is int && s.seq >= 0
+          && s.heartbeatAt == request.time && s.phase in ['OFFLINE','STANDBY','READY','PLAYING','PAUSED','DISPLAYED','ERROR']
+          && (s.target == null || targetValid(s.target)) && (s.phase == 'READY' ? s.ack == s.seq : s.ack == null);
+      }
+      function newSession(s) { return s.seq == 0 && s.phase == 'STANDBY' && s.target == null && s.ack == null; }
+      function acknowledged(s,old,display) {
+        let c = get(controlPath(display)).data;
+        return sameSession(c,old) && c.seq == old.seq+1 && s.seq == c.seq && s.target == c.target && commandLive(c)
+          && legalCommand(c,old)
+          && ((c.type == 'PREPARE' && s.phase in ['READY','ERROR'])
+            || (c.type in ['START','RESUME'] && s.phase == 'PLAYING')
+            || (c.type == 'PAUSE' && s.phase == 'PAUSED') || (c.type in ['STOP','SHOW_LIST','SHOW_CAR_2727','SHOW_CAR_2728','SHOW_CAR_2729'] && s.phase == 'DISPLAYED'));
+      }
+      function naturalFinish(s,old,display) {
+        let c = get(controlPath(display)).data;
+        return old.phase == 'PLAYING' && s.phase == 'DISPLAYED' && s.seq == old.seq && s.target == old.target
+          && sameSession(c,old) && c.seq == old.seq;
+      }
+      function statusUpdate(s,old,display) {
+        return (s.sessionId != old.sessionId && s.epoch == old.epoch+1 && newSession(s) && !fresh(old))
+          || (sameSession(s,old) && old.monitorUid == request.auth.uid
+            && ((s.phase == 'OFFLINE' && s.seq == old.seq && s.target == null)
+              || (fresh(old) && (s.diff(old).affectedKeys().hasOnly(['heartbeatAt'])
+                || acknowledged(s,old,display) || naturalFinish(s,old,display)))));
+      }
+      match /rideDisplays/{displayId}/control/{docId} {
+        allow get: if docId == 'current' && (rideStaff() || rideMonitor(displayId));
+        allow create: if docId == 'current' && rideStaff() && commandValid(request.resource.data,displayId);
+        allow update: if docId == 'current' && rideStaff() && commandValid(request.resource.data,displayId)
+          && (!sameSession(request.resource.data,resource.data) || request.resource.data.seq == resource.data.seq+1);
+        allow list, delete: if false;
+      }
+      match /rideDisplays/{displayId}/status/{docId} {
+        allow get: if docId == 'current' && (rideStaff() || rideMonitor(displayId));
+        allow create: if docId == 'current' && rideMonitor(displayId) && statusValid(request.resource.data,displayId)
+          && newSession(request.resource.data) && request.resource.data.epoch == 1;
+        allow update: if docId == 'current' && rideMonitor(displayId) && statusValid(request.resource.data,displayId)
+          && statusUpdate(request.resource.data,resource.data,displayId);
+        allow list, delete: if false;
+      }
+    }
+
+    // Books FB16 REVIEW ONLY
+    function books16_memberDoc(site) {
+      return get(/databases/$(database)/documents/bookWorkspaces/$(site)/members/$(request.auth.uid)).data;
+    }
+    function books16_identity(site,m) {
+      let staff = get(/databases/$(database)/documents/staff/$(request.auth.uid)).data;
+      let person = get(/databases/$(database)/documents/sites/$(site)/spmSitePeople/$(m.personId)).data;
+      return staff.active==true && staff.role in ['support','admin'] &&
+        staff.get('personId',m.personId)==m.personId && staff.get('siteId',site)==site &&
+        m.active==true && m.uid==request.auth.uid && m.siteId==site && m.schemaVersion==1 &&
+        m.personId.matches('P[0-9]{4}') && m.role in ['worker','reviewer','admin'] &&
+        person.active==true && person.personId==m.personId && person.siteId==site &&
+        person.kind=='staff' && person.schemaVersion==1 && person.displayName is string && person.displayName.trim().size()>0;
+    }
+    function books16_member(site) {
+      return site=='seedstudio-kashiwa' && request.auth!=null && site.matches('[-_a-zA-Z0-9]{1,128}') && books16_identity(site,books16_memberDoc(site));
+    }
+    match /sites/{site}/spmSitePeople/{pid} {
+      allow get: if books16_member(site) && books16_memberDoc(site).personId==pid;
+    }
+    match /bookWorkspaces/{site}/members/{uid} {
+      allow get: if request.auth!=null && request.auth.uid==uid && books16_member(site);
+    }
+    function books16_str(x,n) { return x is string && x.size()<=n; }
+    function books16_required(x,n) {return books16_str(x,n) && x.trim().size()>0;}
+    function books16_yen(x) {return x is int && x>=0 && x<=1000000000;}
+    function books16_opOK(op) {return op is string && op.matches('[-a-zA-Z0-9_]{8,100}') && !op.matches('__.*__');}
+    function books16_roleText(role) {
+      return role=='worker'?'一般担当':(role=='reviewer'?'販売判断者':'管理者');
+    }
+    function books16_validHead(id,n) {
+      return n.keys().hasOnly(['schemaVersion','bookId','bookVersion','code','lastOp','changedAt','registration','stage','location','locationKey','formal',
+        'draft','approved','price','photo','described','external','holds','orderHolds']) &&
+        n.schemaVersion==3 && n.changedAt==request.time && (n.bookVersion==1 || !('registration' in n)) && n.bookId==id && id.matches('[A-Za-z0-9]{20}') &&
+        n.bookVersion is int && n.bookVersion>0 && n.code.matches('[A-Z0-9][-A-Z0-9_]{0,59}') &&
+        books16_opOK(n.lastOp) && books16_str(n.location,100) && books16_str(n.locationKey,500) && n.stage in ['preparing','listed','excluded','received','packed','shipped'] &&
+        n.formal is bool && n.draft is bool && n.approved is bool && books16_yen(n.price) &&
+        n.photo is bool && n.described is bool && n.external is bool && n.holds is list && n.orderHolds is list && n.holds.hasAll(n.orderHolds) &&
+        (!n.external || (n.stage=='listed' && books16_sellable(n)));
+    }
+    function books16_sellable(h) {
+      return h.approved && h.formal && !h.draft && h.price>0 && h.photo && h.described && h.holds.size()==0;
+    }
+    function books16_validEvent(site,n,e) {
+      let m = books16_memberDoc(site);
+      return e.keys().hasOnly(['uid','siteId','personId','role','actor','op','type','version','id','payload','at','previous']) &&
+        e.uid==request.auth.uid && e.siteId==site && e.personId==m.personId && e.role==m.role &&
+        e.actor==m.personId+'（'+books16_roleText(m.role)+'）' && e.id==n.bookId && e.op==n.lastOp &&
+        e.version==n.bookVersion && e.version is int && e.at==request.time && e.type is string && e.payload is map;
+    }
+    function books16_paired(site,id,n,e) {
+      let r=getAfter(/databases/$(database)/documents/bookWorkspaces/$(site)/receipts/$(n.lastOp)).data;
+      return books16_validEvent(site,n,e) && r=={'uid':request.auth.uid,'personId':e.personId,'id':id,
+        'op':n.lastOp,'version':n.bookVersion,'at':request.time};
+    }
+    function books16_bookData(p) {
+      return p.keys().hasOnly(['code','title','category','author','volume','publisher','location','isbn']) &&
+        books16_required(p.title,500) && books16_str(p.get('author',''),500) && books16_str(p.get('publisher',''),500) &&
+        books16_str(p.get('volume',''),500) && books16_str(p.get('location',''),100) && books16_str(p.get('category',''),100) && books16_str(p.get('isbn',''),32);
+    }
+    function books16_creates(site,id,n,e) {
+      let c=getAfter(/databases/$(database)/documents/bookWorkspaces/$(site)/codes/$(n.code)).data;
+      return e.previous==null && e.type=='register' && n.bookVersion==1 &&
+        c=={'id':id,'code':n.code,'op':n.lastOp,'at':request.time} && books16_bookData(e.payload) &&
+        n.registration=={'uid':e.uid,'personId':e.personId,'role':e.role,'payload':e.payload} &&
+        e.payload.code==n.code && n.location==e.payload.get('location','').trim() &&
+        n.stage=='preparing' && !n.formal && !n.draft && !n.approved && n.price==0 && !n.photo && !n.described &&
+        !n.external && n.holds.size()==0;
+    }
+    function books16_terms(p) {
+      return p.keys().hasOnly(['price','shipping','packaging','acquisition','fixedFee','feeRate','minutes',
+        'unsoldCost','workCostPerMinute','probability']) && books16_yen(p.price) && books16_yen(p.shipping) && books16_yen(p.packaging) &&
+        books16_yen(p.acquisition) && books16_yen(p.fixedFee) && books16_yen(p.unsoldCost) &&
+        p.workCostPerMinute is number && p.workCostPerMinute>=0 && p.workCostPerMinute<=1000000000 &&
+        p.feeRate is number && p.feeRate>=0 && p.feeRate<=1 && p.minutes is int && p.minutes>0 && p.minutes<=480 &&
+        (p.probability==null || (p.probability is number && p.probability>=0 && p.probability<=1));
+    }
+    function books16_item(x,full) {
+      return (x.confirmation=='checked' || (!full && x.confirmation in ['partial','unchecked'])) &&
+        (x.confirmation=='unchecked'? x.rating==null:(x.rating is int && x.rating>=0 && x.rating<=3));
+    }
+    function books16_inspect(p,formal,reviewer){
+      let i=p.inspection;
+      let f=p.features;
+      let x=i.items;
+      let checked=formal && !i.sealed.value;
+      let opts=formal?['yes','no','suspected']:['yes','no','suspected','unchecked'];
+      return p.keys().hasOnly(['inspection','features','exteriorReason']) && i is map && f is map &&
+        i.sealed.value is bool && i.unusedEvidence.confirmed is bool && i.requiredAccessoryMissing is bool &&
+        (!formal || !i.sealed.value || (reviewer && books16_required(p.exteriorReason,1000))) &&
+        (!formal || f.colophon=='confirmed') && f.firstEdition in opts && f.firstPrinting in opts && f.limited in opts &&
+        f.rare in opts && f.signed in opts && books16_str(f.note,2000) &&
+        x.keys().hasOnly(['cover','pages','writing','tears','water','binding','accessories','other']) &&
+        books16_item(x.cover,checked) && books16_item(x.pages,checked) && books16_item(x.writing,checked) && books16_item(x.tears,checked) &&
+        books16_item(x.water,checked) && books16_item(x.binding,checked) && books16_item(x.accessories,checked) && books16_item(x.other,checked);
+    }
+    function books16_approval(b,n,t,p,d,reviewer) {
+      return reviewer && (
+        (t=='decide' && d.hasOnly(['approved','external','holds']) && b.formal &&
+          p.keys().hasOnly(['decision','reason']) && p.decision in ['allowed','review','denied'] &&
+          books16_required(p.reason,1000) && n.approved==(p.decision=='allowed') && (!n.approved || !b.draft)) ||
+        (t=='value' && (b.draft || b.formal) && d.hasOnly(['approved','described','external','holds']) &&
+          (!n.approved || b.approved) && (!n.described || b.described) &&
+          p.keys().hasOnly(['outcome','reason','priceBasis','method']) &&
+          p.outcome in ['normalSale','specialSale','noSale','researching'] && books16_required(p.reason,1000) &&
+          (p.outcome!='specialSale' || (books16_required(p.method,1000) && books16_required(p.priceBasis,1000)))) ||
+        (t=='research' && d.size()==0 && p.keys().hasOnly(['price','minutes','basis']) &&
+          books16_required(p.basis,300) && (p.price==null || (books16_yen(p.price) && p.price>0)) &&
+          p.minutes is int && p.minutes>=0 && p.minutes<=480));
+    }
+    function books16_preparation(b,n,t,p,d,reviewer) {
+      return (t=='edit' && d.hasOnly(['described','location','locationKey','external']) && (!n.described || b.described) &&
+          books16_bookData(p) && p.get('code',b.code)==b.code && n.location==p.get('location',b.location).trim()) ||
+        (t=='terms' && d.hasOnly(['price','external']) && n.price==p.price && books16_terms(p)) ||
+        (t=='photo' && d.hasOnly(['photo','external']) && p=={'complete':n.photo}) ||
+        (t=='description' && d.hasOnly(['described','external']) && b.formal && n.described &&
+          p.keys().hasOnly(['text']) && books16_required(p.text,12000)) ||
+        (t=='draft' && d.hasOnly(['draft','holds','external']) && n.draft) ||
+        (t=='formal' && d.hasOnly(['formal','draft','approved','described','holds','external']) &&
+          n.formal && !n.draft && !n.approved && !n.described) ||
+        books16_approval(b,n,t,p,d,reviewer);
+    }
+    function books16_listing(b,n,t,p,d,reviewer) {
+      return d.hasOnly(['stage','external']) && (
+        (t in ['list','reconfirm'] && b.stage==(t=='list'?'preparing':'listed') && books16_sellable(b) &&
+          n.stage=='listed' && n.external && p=={'confirmed':true}) ||
+        (t=='sold' && b.stage=='listed' && b.external && books16_sellable(b) && n.stage=='received' &&
+          p.keys().hasOnly(['confirmed','price','shipBy']) && p.confirmed==true && books16_yen(p.price) && p.price>0 &&
+          p.shipBy.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z')) ||
+        (t=='unlist' && reviewer && b.stage=='listed' && n.stage=='preparing' &&
+          p.keys().hasOnly(['reason','confirmed']) && p.confirmed==true && books16_required(p.reason,1000)) ||
+        (t=='exclude' && reviewer && b.stage=='preparing' && !b.approved && n.stage=='excluded' &&
+          p.keys().hasOnly(['reason']) && books16_required(p.reason,1000)));
+    }
+    function books16_fulfillment(b,n,t,p,d,admin) {
+      return d.hasOnly(['stage']) && b.holds.size()==0 && (
+        (t=='pack' && b.stage=='received' && n.stage=='packed' && p=={}) ||
+        (t=='ship' && b.stage=='packed' && n.stage=='shipped' && p=={'confirmed':true}) ||
+        (t=='correct' && admin && b.stage=='received' && n.stage=='listed' && !n.external &&
+          p.keys().hasOnly(['confirmed','reason']) && p.confirmed==true && books16_required(p.reason,1000)));
+    }
+    function books16_closeHold(b,n,p,admin) {
+      return books16_required(p.reason,1000) && p.id in b.holds && n.holds==b.holds.removeAll([p.id]) && n.orderHolds==b.orderHolds.removeAll([p.id]) &&
+        (p.resolution=='orderChecked' ? (p.id in b.orderHolds && admin && p.keys().hasOnly(['id','reason','resolution','checks']) &&
+          ((b.stage=='packed' && p.checks=={'copy':true,'delivery':true,'resume':true}) ||
+           (b.stage=='shipped' && p.checks=={'returned':true,'copy':true,'refund':true,'listing':true}))) :
+         (p.keys().hasOnly(['id','reason','resolution','verified']) && !(p.id in b.orderHolds) &&
+          (p.resolution=='notRequired' || (p.resolution=='externalConfirmed' && p.verified==true))));
+    }
+    function books16_warning(b,n,p) {
+      return p.keys().hasOnly(['review','reason','certainty']) && books16_required(p.reason,1000) &&
+        p.certainty in ['suspected','confirmed'] && n.holds.size()>0 &&
+        (!('review' in p) ? n.orderHolds==b.orderHolds : (p.certainty=='suspected' && n.holds.size()==b.holds.size()+1 &&
+          n.orderHolds==b.orderHolds.concat([n.holds[n.holds.size()-1]]) &&
+          ((b.stage in ['packed','shipped'] && p.review=='mismatch') || (b.stage=='shipped' && p.review=='return'))));
+    }
+    function books16_changes(b,n,e) {
+      let t=e.type;
+      let p=e.payload;
+      let d=n.diff(b).affectedKeys().difference(['bookVersion','lastOp','changedAt','registration'].toSet());
+      let admin=e.role=='admin';
+      let reviewer=admin || e.role=='reviewer';
+      return e.previous==b.lastOp && n.bookVersion==b.bookVersion+1 &&
+        (t=='resolve' || n.holds.hasAll(b.holds)) && (!n.external || b.external || t in ['list','reconfirm','resolve']) &&
+        ((t=='assign' && b.stage!='excluded' && d.hasOnly([]) && p.keys().hasOnly(['assignee']) && books16_str(p.assignee,100)) ||
+         (t=='warning' && b.stage!='excluded' && d.hasOnly(['holds','external','orderHolds']) && books16_warning(b,n,p)) ||
+         (t=='resolve' && reviewer && d.hasOnly(['holds','external','orderHolds']) && books16_closeHold(b,n,p,admin)) ||
+         (t=='restore' && reviewer && b.stage=='excluded' && n.stage=='preparing' &&
+            d.hasOnly(['stage']) && p.keys().hasOnly(['reason']) && books16_required(p.reason,1000)) ||
+         (b.stage in ['preparing','listed'] &&
+           (books16_preparation(b,n,t,p,d,reviewer) || books16_listing(b,n,t,p,d,reviewer))) ||
+         (b.stage in ['received','packed','shipped'] && books16_fulfillment(b,n,t,p,d,admin)));
+    }
+    function books16_afterBook(site,id) {
+      return getAfter(/databases/$(database)/documents/bookWorkspaces/$(site)/books/$(id)).data;
+    }
+    function books16_afterEvent(site,id,op) {
+      return getAfter(/databases/$(database)/documents/bookWorkspaces/$(site)/books/$(id)/history/$(op)).data;
+    }
+    function books16_validateWrite(site,id,n,creating) {
+      let e=books16_afterEvent(site,id,n.lastOp);
+      return books16_validHead(id,n) && books16_paired(site,id,n,e) &&
+        (creating?books16_creates(site,id,n,e):books16_changes(resource.data,n,e));
+    }
+    match /bookWorkspaces/{site}/books/{id} {
+      allow read: if books16_member(site);
+      allow create: if books16_member(site) && books16_validateWrite(site,id,request.resource.data,true);
+      allow update: if request.resource.data.bookVersion==resource.data.bookVersion+1 ? books16_member(site) && books16_validateWrite(site,id,request.resource.data,false) : false;
+      match /history/{op} {
+        allow read: if books16_member(site);
+        allow create: if books16_member(site) && request.resource.data.uid==request.auth.uid &&
+          request.resource.data.op==op && request.resource.data.id==id && request.resource.data.at==request.time &&
+          books16_afterBook(site,id).lastOp==op && books16_afterBook(site,id).bookVersion==request.resource.data.version &&
+          (!exists(/databases/$(database)/documents/bookWorkspaces/$(site)/books/$(id)) ||
+            get(/databases/$(database)/documents/bookWorkspaces/$(site)/books/$(id)).data.lastOp!=op) &&
+          (!(request.resource.data.type in ['draft','formal']) ||
+            books16_inspect(request.resource.data.payload,request.resource.data.type=='formal',request.resource.data.role!='worker'));
+      }
+    }
+    match /bookWorkspaces/{site}/receipts/{op} {
+      allow get: if books16_member(site) && (resource==null || resource.data.uid==request.auth.uid);
+      allow create: if books16_member(site) && request.resource.data.op==op &&
+        request.resource.data.uid==request.auth.uid && request.resource.data.at==request.time &&
+        books16_afterBook(site,request.resource.data.id).lastOp==op &&
+        books16_afterEvent(site,request.resource.data.id,op).at==request.time;
+    }
+    match /bookWorkspaces/{site}/codes/{code} {
+      allow get: if books16_member(site);
+      allow create: if books16_member(site) && request.resource.data.code==code &&
+        request.resource.data.at==request.time && books16_afterBook(site,request.resource.data.id).code==code &&
+        books16_afterEvent(site,request.resource.data.id,request.resource.data.op).at==request.time &&
+        books16_afterEvent(site,request.resource.data.id,request.resource.data.op).type=='register';
+    }
+    // End Books FB16
     match /{document=**} {
       allow read, write: if false;
     }

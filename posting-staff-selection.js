@@ -5,7 +5,7 @@
   function staffIdsOf(record) {
     const primary = record?.staffId;
     const ids = Object.hasOwn(record || {}, "staffIds") ? record.staffIds : [primary];
-    if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !ID.test(id)) ||
+    if (!Array.isArray(ids) || !ids.length || ids.length > 8 || ids.some(id => typeof id !== "string" || !ID.test(id)) ||
         new Set(ids).size !== ids.length || ids[0] !== primary) {
       throw new Error("INVALID_POSTING_STAFF_IDS");
     }

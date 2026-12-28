@@ -78,12 +78,13 @@
 
   function auditSnapshot(record) {
     assertFlyerSelection(record);
+    const staffIds = assertStaffIds(record);
     return {
       ...(Object.hasOwn(record, "activityType") ? {activityType:record.activityType} : {}),
       ...(Object.hasOwn(record, "staffSteps") ? {staffSteps:record.staffSteps} : {}),
       postingDate: record.postingDate || "",
       staffId: record.staffId || "",
-      staffIds: assertStaffIds(record),
+      ...(Object.hasOwn(record, "staffIds") ? { staffIds } : {}),
       flyerId: record.flyerId,
       ...(Object.hasOwn(record, "flyerIds")
         ? { flyerIds: record.flyerIds.slice() }
