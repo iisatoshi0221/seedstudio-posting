@@ -8,6 +8,7 @@ import {
   getFirestore,
   collection,
   getDocs,
+  getDocsFromServer,
   doc,
   getDoc,
   getDocFromServer,
@@ -1128,6 +1129,16 @@ async function postingRegistrationAccess() {
   return {...identity, delegated:false};
 }
 
+async function assertActivePostingStaffIds(record, reader = getDocFromServer) {
+  const ids=postingP03Core().assertStaffIds(record);
+  for(const id of ids){
+    const snap=await reader(doc(db,"postingStaff",id));
+    if(!snap.exists()||snap.data()?.active!==true||snap.data()?.staffId!==id)
+      throw new Error("POSTING_STAFF_INACTIVE");
+  }
+  return ids;
+}
+
 async function assertPostingRegistration(record, reader = getDocFromServer) {
   const user = auth.currentUser;
   if (!user) throw new Error("POSTING_IDENTITY_REQUIRED");
@@ -1137,6 +1148,7 @@ async function assertPostingRegistration(record, reader = getDocFromServer) {
   if (!staff || staff.active !== true || !["admin", "support"].includes(staff.role)) {
     throw new Error("POSTING_PERMISSION_REQUIRED");
   }
+  if (Object.hasOwn(record,"staffIds")) await assertActivePostingStaffIds(record,reader);
   if (record.registrationMode === "delegated") {
     if (staff.postingDelegation?.staffOnlyCreate !== true ||
         typeof record.staffId !== "string" ||
@@ -1214,6 +1226,67 @@ window.SeedStudioFirestore = {
           );
         }
       );
+  },
+
+
+  // DEV-020: one approved registration, using the existing admin-only schema.
+  // A random release ID is fixed here so concurrent clicks/retries cannot
+  // create a second document. Existing staff documents are never written.
+  async createPostingStaffSuzuki() {
+    if(config.projectId!=="seedstudio-936e9") throw new Error("POSTING_PROJECT_MISMATCH");
+    const actor=await getPostingActor(getDocFromServer);
+    if(actor.staff?.role!=="admin" || actor.staff?.active!==true ||
+       auth.currentUser?.uid!==actor.user.uid) throw new Error("POSTING_ADMIN_REQUIRED");
+    const list=await getDocsFromServer(collection(db,"postingStaff"));
+    const existing=list.docs.map(snap=>({id:snap.id,data:snap.data()}));
+    const normalize=s=>String(s||"").replace(/[\s\u3000]+/g,"");
+    const displayName="鈴木 由香";
+    const matches=existing.filter(x=>normalize(x.data.name)===normalize(displayName));
+    if(matches.length){
+      if(matches.length!==1 || matches[0].id==="S0003" || matches[0].data.staffId!==matches[0].id || matches[0].data.active!==true)
+        throw new Error("POSTING_STAFF_EXISTING_REVIEW_REQUIRED");
+      return Object.freeze({status:"already-registered",staffId:matches[0].id,active:true,
+        displayOrder:matches[0].data.displayOrder,unchangedBeforeCount:existing.length,
+        totalBeforeCount:existing.length,totalAfterCount:existing.length});
+    }
+    const maxDisplayOrder=existing.reduce((max,x)=>
+      Math.max(max,Number.isInteger(x.data.displayOrder)?x.data.displayOrder:0),0);
+    if(!Number.isSafeInteger(maxDisplayOrder+1)) throw new Error("POSTING_STAFF_ORDER_INVALID");
+    const reference=doc(db,"postingStaff","vup1hjvJJe39WBbEFg6U");
+    const payload={
+      staffId:reference.id,name:displayName,active:true,
+      displayOrder:maxDisplayOrder+1,
+      createdAt:serverTimestamp(),createdByUid:actor.user.uid,
+      updatedAt:serverTimestamp(),updatedByUid:actor.user.uid
+    };
+    const status=await runTransaction(db,async transaction=>{
+      if(auth.currentUser?.uid!==actor.user.uid)throw new Error("POSTING_IDENTITY_MISMATCH");
+      const existingNew=await transaction.get(reference);
+      if(existingNew.exists()){
+        const data=existingNew.data();
+        if(data.staffId===reference.id && normalize(data.name)===normalize(displayName) && data.active===true)
+          return "already-registered";
+        throw new Error("POSTING_STAFF_ID_COLLISION");
+      }
+      transaction.set(reference,payload);
+      return "created";
+    });
+    const saved=await getDocFromServer(reference);
+    const data=saved.exists()?saved.data():null;
+    if(!data || data.staffId!==reference.id || normalize(data.name)!==normalize(displayName) ||
+       data.active!==true || (status==="created" && data.createdByUid!==actor.user.uid))
+      throw new Error("POSTING_STAFF_CREATE_RESULT_UNKNOWN_NO_RETRY");
+    const after=await getDocsFromServer(collection(db,"postingStaff"));
+    const afterById=new Map(after.docs.map(snap=>[snap.id,snap.data()]));
+    const canonical=value=>Array.isArray(value)?value.map(canonical):
+      value && typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+    for(const prior of existing){
+      if(!afterById.has(prior.id) || JSON.stringify(canonical(prior.data))!==JSON.stringify(canonical(afterById.get(prior.id))))
+        throw new Error("POSTING_EXISTING_STAFF_CHANGED_REVIEW_REQUIRED");
+    }
+    if(afterById.size!==existing.length+1) throw new Error("POSTING_STAFF_COUNT_CHANGED_REVIEW_REQUIRED");
+    return Object.freeze({status,staffId:reference.id,active:true,displayOrder:data.displayOrder,
+      unchangedBeforeCount:existing.length,totalBeforeCount:existing.length,totalAfterCount:afterById.size});
   },
 
 
@@ -1377,6 +1450,7 @@ window.SeedStudioFirestore = {
     // Validate selection and quantity locally before attempting Firestore write.
     postingP03Core().assertActivity(record);
     postingP03Core().assertPostingQuantity(record);
+    if (Object.hasOwn(record,"staffIds")) await assertActivePostingStaffIds(record);
     if (postingP03Core().activityType(record) === "staffOnly") {
       if (record.createdByUid !== user.uid) throw new Error("POSTING_QUEUE_OWNER_MISMATCH");
       await assertPostingRegistration(record);
@@ -1413,6 +1487,7 @@ window.SeedStudioFirestore = {
       {
         runTransaction: async (callback) => runTransaction(db, async tx => {
           if (auth.currentUser?.uid !== user.uid) throw new Error("POSTING_QUEUE_OWNER_MISMATCH");
+          if (Object.hasOwn(record,"staffIds")) await assertActivePostingStaffIds(record,ref=>tx.get(ref));
           if (postingP03Core().activityType(record) === "staffOnly") {
             await assertPostingRegistration(record, ref => tx.get(ref));
           }
@@ -1463,6 +1538,7 @@ window.SeedStudioFirestore = {
       new Set([
         "postingDate",
         "staffId",
+        "staffIds",
         "flyerId",
         "flyerIds",
         "quantity",
@@ -1625,6 +1701,8 @@ window.SeedStudioFirestore = {
 
         postingP03Core().assertActivity(next);
         postingP03Core().assertPostingQuantity(next);
+        if(Object.hasOwn(suppliedChanges,"staffIds")||Object.hasOwn(suppliedChanges,"staffId"))
+          await assertActivePostingStaffIds(next,ref=>transaction.get(ref));
 
         const changeLogReference =
           doc(

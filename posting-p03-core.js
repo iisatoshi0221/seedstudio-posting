@@ -43,7 +43,17 @@
     if (!Number.isSafeInteger(steps) || steps < 0) throw new Error("INVALID_STAFF_STEPS");
     return steps;
   }
+  function assertStaffIds(record) {
+    if (!record || typeof record.staffId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(record.staffId)) throw postingError("INVALID_POSTING_STAFF_IDS");
+    if (!Object.hasOwn(record,"staffIds")) return [record.staffId];
+    const ids=record.staffIds;
+    if (!Array.isArray(ids)||ids.length<1||ids.length>8||ids[0]!==record.staffId||
+      ids.some(id=>typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id))||
+      new Set(ids).size!==ids.length) throw postingError("INVALID_POSTING_STAFF_IDS");
+    return ids.slice();
+  }
   function assertActivity(record) {
+    assertStaffIds(record);
     const type = activityType(record);
     if (!["normal", "staffOnly"].includes(type)) throw new Error("INVALID_ACTIVITY_TYPE");
     if (!Array.isArray(record.participants)) throw new Error("INVALID_PARTICIPANTS");
@@ -68,11 +78,13 @@
 
   function auditSnapshot(record) {
     assertFlyerSelection(record);
+    const staffIds = assertStaffIds(record);
     return {
       ...(Object.hasOwn(record, "activityType") ? {activityType:record.activityType} : {}),
       ...(Object.hasOwn(record, "staffSteps") ? {staffSteps:record.staffSteps} : {}),
       postingDate: record.postingDate || "",
       staffId: record.staffId || "",
+      ...(Object.hasOwn(record, "staffIds") ? { staffIds } : {}),
       flyerId: record.flyerId,
       ...(Object.hasOwn(record, "flyerIds")
         ? { flyerIds: record.flyerIds.slice() }
@@ -89,6 +101,7 @@
     const value = {};
     for (const key of BUSINESS_FIELDS) value[key] = record?.[key];
     if (Object.hasOwn(record || {}, "flyerIds")) value.flyerIds = record.flyerIds;
+    if (Object.hasOwn(record || {}, "staffIds")) value.staffIds = record.staffIds;
     for (const key of ["activityType", "staffSteps", "registrationMode"]) {
       if (Object.hasOwn(record || {}, key)) value[key] = record[key];
     }
@@ -154,7 +167,7 @@
 
   const api = Object.freeze({
     MAX_FLYER_SELECTION, FLYER_ID_PATTERN,
-    activityType, parseStaffSteps, assertActivity,
+    activityType, parseStaffSteps, assertActivity, assertStaffIds,
     postingError, assertFlyerSelection, assertPostingQuantity,
     auditSnapshot, comparable, isSameCreate, createOnce,
     classifySaveError, nextQueueStatus, shouldRetry
