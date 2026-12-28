@@ -1887,6 +1887,7 @@
         preferredStaff
           ?.id ||
         "",
+      staffIds: preferredStaff?[preferredStaff.id]:[],
 
       flyerId:
         activeFlyers[0]
@@ -1932,6 +1933,7 @@
     }
 
     renderRegisterFlyerChoices();
+    renderStaffCollaborators();
     renderParticipantList();
     clearDraftMapGraphics();
   }
@@ -2215,6 +2217,31 @@
   // Masters
   // ============================================================
 
+  function postingStaffSelection() {
+    const api=window.SeedStudioPostingStaffSelection;
+    if(!api)throw new Error("POSTING_STAFF_SELECTION_MODULE_MISSING");
+    return api;
+  }
+  function staffIdsFor(record){return postingStaffSelection().effectiveStaffIds(record);}
+  function selectedCollaboratorIds(container){
+    return $$(container+" input[type=checkbox]:checked").map(el=>el.value);
+  }
+  function renderStaffCollaborators(){
+    const box=$("#postingStaffCollaborators");if(!box||!state.draft)return;
+    const lead=$("#staffSelect")?.value||state.draft.staffId;
+    const selected=new Set(state.draft.staffIds||[state.draft.staffId]);
+    const active=master.staff.filter(x=>x.active&&x.id!==lead);
+    box.innerHTML=active.length?active.map(s=>`<label class="form-field"><input type="checkbox" value="${escapeHtml(s.id)}" ${selected.has(s.id)?"checked":""}> ${escapeHtml(s.name)}</label>`).join(""):"同行職員なし";
+  }
+  function renderHistoryStaffCollaborators(){
+    const box=$("#historyStaffCollaborators");if(!box||!state.editDraft)return;
+    const lead=$("#historyEditStaff")?.value||state.editDraft.staffId;
+    const selected=new Set(state.editDraft.staffIds||[state.editDraft.staffId]);
+    const ids=new Set([...master.staff.filter(x=>x.active&&x.id!==lead).map(x=>x.id),...selected].filter(x=>x!==lead));
+    box.innerHTML=[...ids].map(id=>`<label class="form-field"><input type="checkbox" value="${escapeHtml(id)}" ${selected.has(id)?"checked":""}> ${escapeHtml(names.staff(id))}</label>`).join("")||"同行職員なし";
+  }
+  function staffNames(record){return staffIdsFor(record).map(names.staff).join("・");}
+
   function renderMasters() {
     const staffSelect =
       $("#staffSelect");
@@ -2248,6 +2275,7 @@
       }
     }
 
+    renderStaffCollaborators();
     const flyerSelect =
       $("#flyerSelect");
 
@@ -2390,6 +2418,8 @@
         $("#staffSelect").value;
     }
 
+    const lead=state.draft.staffId;
+    state.draft.staffIds=[lead,...selectedCollaboratorIds("#postingStaffCollaborators").filter(id=>id!==lead)];
     if (MULTI_FLYER_UI_ENABLED) {
       state.draft.flyerIds = registerFlyerUi?.getSelected() || [];
       state.draft.flyerId = state.draft.flyerIds[0] || "";
@@ -2409,6 +2439,8 @@
   function validateStep1() {
     syncStep1();
 
+    try { postingStaffSelection().validateStaffSelection(state.draft,master.staff); }
+    catch(error){alert("参加職員を確認してください："+(error.code||error.message));return false;}
     const participantOk = isStaffOnly(state.draft) ||
       state.draft.participantIds
         .length > 0;
@@ -3417,6 +3449,7 @@
 
       staffId:
         state.draft.staffId,
+      staffIds: staffIdsFor(state.draft),
 
       ...flyerSelection,
 
