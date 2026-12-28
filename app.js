@@ -7999,6 +7999,17 @@
     );
   }
 
+  document.getElementById("staffSelect")?.addEventListener("change", () => {
+    if(!state.draft)return;
+    const lead=$("#staffSelect").value;
+    const previously=new Set([...selectedCollaboratorIds("#postingStaffCollaborators"),...(state.draft.staffIds||[])]);
+    state.draft.staffId=lead;state.draft.staffIds=[lead,...[...previously].filter(id=>id!==lead)];
+    renderStaffCollaborators();
+  });
+  document.getElementById("postingStaffCollaborators")?.addEventListener("change", () => {
+    if(!state.draft)return;const lead=$("#staffSelect").value;
+    state.draft.staffIds=[lead,...selectedCollaboratorIds("#postingStaffCollaborators").filter(id=>id!==lead)];
+  });
   document.getElementById("activityTypeSelect")?.addEventListener("change", selectActivityType);
   document.getElementById("staffStepsInput")?.addEventListener("input", renderConfirm);
   document.addEventListener(
