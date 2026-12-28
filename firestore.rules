@@ -3518,10 +3518,10 @@ match /postingRecords/{postingId} {
   // admin/support, active record only, immutable creation metadata,
   // strict +1 version, and an atomic immutable changeLog.
   allow update:
-    if isActiveMealStaff()
+    if postingStatus(request.resource.data) == 'active'
+      && isActiveMealStaff()
 
       && postingStatus(resource.data) == 'active'
-      && postingStatus(request.resource.data) == 'active'
       && postingActivityUnchanged()
       && postingMayEdit(resource.data)
 
@@ -3579,28 +3579,20 @@ match /postingRecords/{postingId} {
 
   // Logical delete is represented by an update and is admin-only.
   allow update:
-    if isActiveAdmin()
+    if postingStatus(request.resource.data) == 'deleted'
+      && isActiveAdmin()
 
       && postingStatus(resource.data) == 'active'
-      && postingStatus(request.resource.data) == 'deleted'
-      && postingActivityUnchanged()
+
+      // Only lifecycle/audit metadata may change during logical deletion.
+      // One exact diff preserves every business, identity and creation field.
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+        'status', 'version', 'operationId', 'updatedAt', 'updatedByUid',
+        'deletedAt', 'deletedByUid', 'deleteReason', 'deleteComment'
+      ])
 
       && postingV2Keys(request.resource.data)
       && postingBusinessFieldsValid(request.resource.data)
-
-      && request.resource.data.id == resource.data.id
-      && request.resource.data.postingDate == resource.data.postingDate
-      && request.resource.data.staffId == resource.data.staffId
-      && request.resource.data.get('staffIds', null) == resource.data.get('staffIds', null)
-      && request.resource.data.flyerId == resource.data.flyerId
-      && request.resource.data.get('flyerIds', null) == resource.data.get('flyerIds', null)
-      && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['staffSteps'])
-      && request.resource.data.quantity == resource.data.quantity
-      && request.resource.data.participants == resource.data.participants
-      && request.resource.data.area == resource.data.area
-      && request.resource.data.createdAt == resource.data.createdAt
-      && request.resource.data.createdByUid == resource.data.createdByUid
-      && request.resource.data.createdByEmail == resource.data.createdByEmail
 
       && request.resource.data.version
         == postingVersion(resource.data) + 1
